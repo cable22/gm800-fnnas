@@ -1,0 +1,168 @@
+#!/usr/bin/env bash
+# GM800 FnNAS three-partition flash script (runs ON the device).
+#
+# Target eMMC GPT layout (total 244277248 sectors = 125069950976 bytes):
+#   P1 BOOT     LBA 32768..1079295      511 MiB  ext4
+#   P2 ROOTFS   LBA 1081344..13664255   6 GiB    btrfs
+#   P3 primary  LBA 13664256..147881983 64 GiB   ext4 (formatted fresh at flash time)
+#   tail free   after LBA 147881983     ~46 GiB  reserved for future Android/dev
+#
+# Loader safety:
+#   - Never writes sectors 34..32767 (the 16 MiB head16 loader / U-Boot area).
+#   - Never writes sectors after P3 (LBA 147881984..end).
+#   - Never writes a 100+ GiB full-disk image; only GPT head/tail + P1 + P2 are dd'd.
+#   - Never overwrites the eMMC that is currently mounted as root ().
+#   - --archive mode streams p1/p2 straight from the .tar.gz, needing almost zero
+#     free space on the device rootfs (only 34 KiB of small GPT files in /tmp).
+#
+# Usage on GM800:
+#   bash flash-three-partition.sh                       # unpacked dry-run
+#   bash flash-three-partition.sh --write               # unpacked write
+#   bash flash-three-partition.sh --archive bundle.tar.gz          # archive dry-run
+#   bash flash-three-partition.sh --archive bundle.tar.gz --write  # archive write
+#   # optional: --emmc /dev/mmcblk0 (auto-detected by 244277248 sectors otherwise)
+set -euo pipefail
+set -o pipefail
+
+HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ARCHIVE=""
+EMMC=""
+WRITE=0
+
+while (($#)); do
+  case "$1" in
+    --write) WRITE=1; shift ;;
+    --emmc) EMMC="${2:?}"; shift 2 ;;
+    --archive) ARCHIVE="${2:?}"; shift 2 ;;
+    -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
+    *) echo "unknown argument: $1" >&2; exit 64 ;;
+  esac
+done
+
+TOTAL_SECTORS=244277248
+P1_SECTOR=32768
+P1_SECTORS=1046528
+P2_SECTOR=1081344
+P2_SECTORS=12582912
+P3_SECTOR=13664256
+P3_SECTORS=134217728
+PRIMARY_UUID='358b16e4-3667-40e6-b332-5703bdd4adcb'
+
+TMP="$(mktemp -d /tmp/gm800-3part.XXXXXX)"
+trap 'rm -rf "$TMP"' EXIT
+
+M_P1="" M_P2="" M_HEAD="" M_TAIL="" M_SUMS=""
+read_member() { # map_var fallback_disk_file
+  if [[ -n "$ARCHIVE" ]]; then
+    tar -xOzf "$ARCHIVE" "${!1}"
+  else
+    cat "$HERE/$2"
+  fi
+}
+
+if [[ -n "$ARCHIVE" ]]; then
+  [[ -f "$ARCHIVE" ]] || { echo "missing archive: $ARCHIVE" >&2; exit 1; }
+  while IFS= read -r line; do
+    case "$line" in
+      ./p1-boot.img|p1-boot.img|*/p1-boot.img) M_P1="$line" ;;
+      ./p2-rootfs.img|p2-rootfs.img|*/p2-rootfs.img) M_P2="$line" ;;
+      ./gpt-head34.bin|gpt-head34.bin|*/gpt-head34.bin) M_HEAD="$line" ;;
+      ./gpt-tail33.bin|gpt-tail33.bin|*/gpt-tail33.bin) M_TAIL="$line" ;;
+      ./SHA256SUMS|SHA256SUMS|*/SHA256SUMS) M_SUMS="$line" ;;
+    esac
+  done < <(tar -tzf "$ARCHIVE")
+  [[ -n "$M_P1" && -n "$M_P2" && -n "$M_HEAD" && -n "$M_TAIL" && -n "$M_SUMS" ]] || {
+    echo "archive missing required members" >&2; exit 1; }
+  echo "Archive mode (streamed, no 6.5G unpack on device): $ARCHIVE"
+else
+  for f in p1-boot.img p2-rootfs.img gpt-head34.bin gpt-tail33.bin SHA256SUMS; do
+    [[ -f "$HERE/$f" ]] || { echo "missing $HERE/$f" >&2; exit 1; }
+  done
+  [[ "$(stat -c %s "$HERE/p1-boot.img")" == "$((P1_SECTORS * 512))" ]] || { echo 'p1 size mismatch' >&2; exit 1; }
+  [[ "$(stat -c %s "$HERE/p2-rootfs.img")" == "$((P2_SECTORS * 512))" ]] || { echo 'p2 size mismatch' >&2; exit 1; }
+fi
+
+read_member M_HEAD gpt-head34.bin > "$TMP/gpt-head34.bin"
+read_member M_TAIL gpt-tail33.bin > "$TMP/gpt-tail33.bin"
+read_member M_SUMS SHA256SUMS > "$TMP/SHA256SUMS"
+
+[[ "$(stat -c %s "$TMP/gpt-head34.bin")" == '17408' ]] || { echo 'gpt head size mismatch' >&2; exit 1; }
+[[ "$(stat -c %s "$TMP/gpt-tail33.bin")" == '16896' ]] || { echo 'gpt tail size mismatch' >&2; exit 1; }
+P1_SHA_EXPECT="$(awk '$2 == "p1-boot.img" || $2 == "*p1-boot.img" {print $1}' "$TMP/SHA256SUMS")"
+P2_SHA_EXPECT="$(awk '$2 == "p2-rootfs.img" || $2 == "*p2-rootfs.img" {print $1}' "$TMP/SHA256SUMS")"
+[[ "$P1_SHA_EXPECT" =~ ^[0-9a-f]{64}$ && "$P2_SHA_EXPECT" =~ ^[0-9a-f]{64}$ ]] || { echo 'SHA256SUMS missing P1/P2 entries' >&2; exit 1; }
+
+if [[ -z "$ARCHIVE" ]]; then
+  (cd "$HERE" && sha256sum -c SHA256SUMS)
+fi
+
+if [[ -z "$EMMC" ]]; then
+  for sys in /sys/class/block/mmcblk*; do
+    name="$(basename "$sys")"
+    [[ "$name" =~ ^mmcblk[0-9]+$ ]] || continue
+    [[ "$(cat "$sys/size")" == "$TOTAL_SECTORS" ]] && EMMC="/dev/$name" && break
+  done
+fi
+ROOT_SRC="$(findmnt -no SOURCE / 2>/dev/null || echo unknown)"
+if [[ -n "$EMMC" && -b "$EMMC" ]]; then
+  echo "Detected eMMC: $EMMC (sectors=$(cat "/sys/class/block/$(basename "$EMMC")/size")), current root: $ROOT_SRC"
+else
+  echo "Note: GM800 eMMC (244277248 sectors) not detected on this machine; write mode requires eMMC."
+fi
+echo "Plan: GPT head/tail + P1(511MiB, LBA 32768) + P2(6GiB, LBA 1081344) + fresh P3 ext4(64GiB, LBA 13664256)"
+echo "Preserved: LBA 34..32767 (head16 loader/U-Boot), sectors after P3 (~46GiB unallocated), non-eMMC boot disk"
+
+if ((WRITE == 0)); then
+  echo 'DRY-RUN PASS (read-only, no writes). Add --write to flash.'
+  exit 0
+fi
+
+[[ -n "$EMMC" && -b "$EMMC" ]] || { echo "invalid eMMC block device: ${EMMC:-unset}" >&2; exit 1; }
+[[ "$(cat "/sys/class/block/$(basename "$EMMC")/size")" == "$TOTAL_SECTORS" ]] || { echo "$EMMC is not 244277248 sectors" >&2; exit 1; }
+case "$ROOT_SRC" in
+  "$EMMC"p*) echo "refusing to overwrite running root eMMC ($EMMC, root=$ROOT_SRC); boot from U-Disk or other media first" >&2; exit 1 ;;
+esac
+
+BK="/var/tmp/gm800-3part-gpt-backup-$(date +%Y%m%d-%H%M%S)"
+mkdir -p "$BK" 2>/dev/null || { BK="$TMP/gpt-backup"; mkdir -p "$BK"; }
+dd if="$EMMC" of="$BK/head34.bin" bs=512 count=34 status=none
+dd if="$EMMC" of="$BK/tail33.bin" bs=512 skip=$((TOTAL_SECTORS - 33)) count=33 status=none
+sync
+echo "GPT backup saved to $BK"
+
+dd if="$TMP/gpt-head34.bin" of="$EMMC" bs=512 conv=notrunc,fsync status=none
+dd if="$TMP/gpt-tail33.bin" of="$EMMC" bs=512 seek=$((TOTAL_SECTORS - 33)) conv=notrunc,fsync status=none
+sync
+partprobe "$EMMC" 2>/dev/null || partx -u "$EMMC" 2>/dev/null || blockdev --rereadpt "$EMMC" 2>/dev/null || true
+udevadm settle 2>/dev/null || true
+
+echo 'Writing P1 (511 MiB) at byte offset 16 MiB...'
+if [[ -n "$ARCHIVE" ]]; then
+  tar -xOzf "$ARCHIVE" "$M_P1" | dd of="$EMMC" bs=1M seek=16 conv=fsync status=none
+else
+  dd if="$HERE/p1-boot.img" of="$EMMC" bs=1M seek=16 conv=fsync status=none
+fi
+echo 'Writing P2 (6 GiB) at byte offset 528 MiB...'
+if [[ -n "$ARCHIVE" ]]; then
+  tar -xOzf "$ARCHIVE" "$M_P2" | dd of="$EMMC" bs=1M seek=528 conv=fsync status=none
+else
+  dd if="$HERE/p2-rootfs.img" of="$EMMC" bs=1M seek=528 conv=fsync status=none
+fi
+sync
+partprobe "$EMMC" 2>/dev/null || blockdev --rereadpt "$EMMC" 2>/dev/null || true
+udevadm settle 2>/dev/null || true
+
+P3_NODE="${EMMC}p3"
+[[ -b "$P3_NODE" ]] || { echo "missing $P3_NODE after partition reload" >&2; exit 1; }
+[[ "$(cat "/sys/class/block/$(basename "$P3_NODE")/start")" == "$P3_SECTOR" ]] || { echo 'P3 start sector mismatch' >&2; exit 1; }
+[[ "$(cat "/sys/class/block/$(basename "$P3_NODE")/size")" == "$P3_SECTORS" ]] || { echo 'P3 sector count mismatch' >&2; exit 1; }
+echo 'Formatting P3 primary (64 GiB ext4)...'
+mkfs.ext4 -F -q -U "$PRIMARY_UUID" -L primary "$P3_NODE" </dev/null
+sync
+
+echo 'Verifying P1/P2 readback SHA-256 against build-time SHA256SUMS (exact 511MiB / 6GiB)...'
+R1="$(dd if="$EMMC" bs=1M skip=16 count=511 status=none | sha256sum | awk '{print $1}')"
+R2="$(dd if="$EMMC" bs=1M skip=528 count=6144 status=none | sha256sum | awk '{print $1}')"
+[[ "$P1_SHA_EXPECT" == "$R1" && "$P2_SHA_EXPECT" == "$R2" ]] || { echo "readback mismatch: P1 $P1_SHA_EXPECT/$R1 P2 $P2_SHA_EXPECT/$R2" >&2; exit 1; }
+blkid "$P3_NODE"
+echo 'FLASH COMPLETE (P1/P2 verified, P3 formatted, head16 untouched). Device NOT rebooted.'

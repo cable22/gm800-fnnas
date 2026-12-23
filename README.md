@@ -15,6 +15,38 @@
 
 裸 16 MiB head16 loader、私有 U-Boot、私钥、SSH host key 和 `authorized_keys` 不进入仓库、不进入公开镜像、不进入 Release。只有本机私有构建器可选择追加 head16，生成完整地址 `0x00000000` 的整盘 `.img.gz`。
 
+### 三分区布局包（P1 + P2 + P3 64G + 尾部留空）
+
+构建时加 `--layout p1-p2-p3`（GitHub Actions `build-candidate` 的 `layout` 输入默认即 `p1-p2-p3`），产出 `fnnas_rockchip_gm800_k6.18.18-three-partition.tar.gz`：
+
+- P1 `BOOT`：511 MiB ext4，UUID `1a704d6e-ab6d-4d1a-8642-6d94b0eacc49`
+- P2 `ROOTFS`：精确 6 GiB Btrfs，UUID `3aa9d59d-ad0a-471b-9c85-d08f3236b7a6`（`armbianEnv.txt` 与 `fstab` 同步固定）
+- P3 `primary`：固定 64 GiB（LBA `13664256..147881983`），刷入时格式化为全新 ext4（UUID `358b16e4-3667-40e6-b332-5703bdd4adcb`），可在飞牛存储管理初始化或挂载到 `/vol01`
+- P3 之后约 **46 GiB 保持未分配**，留给后续安卓开发
+- 启动链：包内不含 LBA 34..32767 的 head16/U-Boot，刷机脚本也**绝不写这段 loader 区**（前提是机器已装支持 eMMC `boot.scr` 扫描的 GM800 U-Boot）
+
+刷机方式（推荐在 U 盘系统里执行，支持流式刷包，不在设备硬盘解压 6.5G 镜像）：
+
+方式一：流式直接刷 `.tar.gz`（设备根分区只需几十 KB 临时空间放 GPT 头尾和脚本）：
+
+```bash
+# 只单独解出几 KB 的脚本到任意目录（例如 /root 或 U 盘里），镜像数据全部从 tar.gz 流式读取
+mkdir -p /root/3part-flash
+tar -xzf fnnas_rockchip_gm800_k6.18.18-three-partition.tar.gz -C /root/3part-flash ./flash-three-partition.sh
+bash /root/3part-flash/flash-three-partition.sh --archive /path/to/fnnas_rockchip_gm800_k6.18.18-three-partition.tar.gz
+bash /root/3part-flash/flash-three-partition.sh --archive /path/to/fnnas_rockchip_gm800_k6.18.18-three-partition.tar.gz --write
+```
+
+方式二：设备盘上有足够空间时，整包解压后刷：
+
+```bash
+tar -xzf fnnas_rockchip_gm800_k6.18.18-three-partition.tar.gz -C /path/to/3part
+bash /path/to/3part/flash-three-partition.sh
+bash /path/to/3part/flash-three-partition.sh --write
+```
+
+脚本每次只写约 6.5 GiB 数据（P1+P2），不重写 100+ GiB 全盘；`--write` 会拒绝覆盖正在作为根分区运行的 eMMC（所以当前已经跑在 eMMC 上的系统要刷 eMMC 时，需先重启进 U 盘系统再刷）。刷完做精确 511MiB/6GiB 读回哈希校验，不自动重启，确认后重启即可。
+
 ## 固定上游
 
 - 官方飞牛镜像：`ophub/fnnas` 的固定 Release asset

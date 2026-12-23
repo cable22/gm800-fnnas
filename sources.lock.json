@@ -31,6 +31,13 @@
       "uuid": "3aa9d59d-ad0a-471b-9c85-d08f3236b7a6",
       "label": "ROOTFS"
     },
+    "data_p3": {
+      "size_mib": 65536,
+      "filesystem": "ext4",
+      "uuid": "358b16e4-3667-40e6-b332-5703bdd4adcb",
+      "label": "primary",
+      "layout": "p1-p2-p3-plus-tail-free-for-future-android"
+    },
     "public_layout": "p1-boot-p2-rootfs",
     "private_head16_loader": "excluded_from_repository_and_release"
   },

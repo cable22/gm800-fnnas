@@ -8,11 +8,17 @@ MODULE_DIR=""
 DTB=""
 KERNEL_COMMIT=""
 KERNEL_RELEASE="6.18.18-trim"
+LAYOUT="p1-p2"
 OUTDIR="$REPO/dist/firmware"
 WORKDIR="$REPO/work/build"
 PRIVATE_LOADER=""
 KEEP_WORK=0
 DRY_RUN=0
+
+THREE_P3_UUID="358b16e4-3667-40e6-b332-5703bdd4adcb"
+THREE_BOOT_UUID="1a704d6e-ab6d-4d1a-8642-6d94b0eacc49"
+THREE_ROOT_UUID="3aa9d59d-ad0a-471b-9c85-d08f3236b7a6"
+EMMC_SECTORS="244277248"
 
 usage() {
   sed -n '1,28p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
@@ -26,6 +32,7 @@ while (($#)); do
     --dtb) DTB="${2:?}"; shift 2 ;;
     --kernel-commit) KERNEL_COMMIT="${2:?}"; shift 2 ;;
     --kernel-release) KERNEL_RELEASE="${2:?}"; shift 2 ;;
+    --layout) LAYOUT="${2:?}"; shift 2 ;;
     --outdir) OUTDIR="${2:?}"; shift 2 ;;
     --workdir) WORKDIR="${2:?}"; shift 2 ;;
     --private-loader) PRIVATE_LOADER="${2:?}"; shift 2 ;;
@@ -40,9 +47,16 @@ log() { printf '\n== %s ==\n' "$*"; }
 info() { printf '   %s\n' "$*"; }
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 
+[[ "$LAYOUT" == "p1-p2" || "$LAYOUT" == "p1-p2-p3" ]] || die "invalid --layout: $LAYOUT (expected p1-p2 or p1-p2-p3)"
+
 for cmd in sfdisk losetup blkid mount umount sha256sum gzip xz e2fsck btrfs depmod mkimage sync python3; do
   command -v "$cmd" >/dev/null || die "missing command: $cmd"
 done
+if [[ "$LAYOUT" == "p1-p2-p3" ]]; then
+  for cmd in sgdisk btrfstune tune2fs mkfs.ext4; do
+    command -v "$cmd" >/dev/null || die "missing command: $cmd"
+  done
+fi
 
 if [[ -z "$BASE" ]]; then
   BASE="$REPO/work/base.img.gz"
@@ -157,8 +171,35 @@ if [[ $DRY_RUN -eq 1 ]]; then
   exit 0
 fi
 
+BASE_BOOT_UUID="$BOOT_UUID"
+BASE_ROOT_UUID="$ROOT_UUID"
+
+if [[ "$LAYOUT" == "p1-p2-p3" ]]; then
+  log "Convert GPT to three-partition layout: P1 511MiB + P2 6GiB + P3 64GiB + ~46GiB tail free"
+  losetup -d "$LOOP"
+  LOOP=""
+  truncate -s "$((EMMC_SECTORS * 512))" "$IMG"
+  sgdisk -e "$IMG" </dev/null >/dev/null
+  sgdisk -d 2 -n 2:1081344:13664255 -c 2:ROOTFS -t 2:8300 \
+         -n 3:13664256:147881983 -c 3:primary -t 3:8300 \
+         -u "3:$THREE_P3_UUID" "$IMG" </dev/null >/dev/null
+  sgdisk -v "$IMG" </dev/null | grep -q 'No problems found' || die 'three-partition GPT check failed'
+  LOOP="$(losetup --find --show --partscan "$IMG")"
+  udevadm settle 2>/dev/null || true
+  tune2fs -U "$THREE_BOOT_UUID" "${LOOP}p1" </dev/null >/dev/null
+  btrfstune -f -U "$THREE_ROOT_UUID" "${LOOP}p2" </dev/null >/dev/null
+  BOOT_UUID="$THREE_BOOT_UUID"
+  ROOT_UUID="$THREE_ROOT_UUID"
+  info "Fixed BOOT=$BOOT_UUID ROOTFS=$ROOT_UUID P3=$THREE_P3_UUID"
+fi
+
 mount -t ext4 "${LOOP}p1" "$RUN/p1"
 mount -t btrfs "${LOOP}p2" "$RUN/p2"
+
+if [[ "$LAYOUT" == "p1-p2-p3" ]]; then
+  sed -i "s|UUID=$BASE_ROOT_UUID|UUID=$ROOT_UUID|g; s|UUID=$BASE_BOOT_UUID|UUID=$BOOT_UUID|g" "$RUN/p2/etc/fstab"
+  grep -q "UUID=$ROOT_UUID" "$RUN/p2/etc/fstab" || die 'fstab root UUID update failed'
+fi
 
 if [[ -n "$MODULE_DIR" ]]; then
   [[ -d "$MODULE_DIR" ]] || die "module directory not found: $MODULE_DIR"
@@ -264,11 +305,44 @@ P2_RC=$?
 set -e
 [[ $P2_RC -eq 0 ]] || die "final p2 btrfs check failed"
 
+if [[ "$LAYOUT" == "p1-p2-p3" ]]; then
+  log "Expand btrfs to exact 6 GiB, format P3 64 GiB and verify three-partition geometry"
+  mount -t btrfs "${LOOP}p2" "$RUN/p2"
+  btrfs filesystem resize max "$RUN/p2" >/dev/null
+  umount "$RUN/p2"
+  btrfs check --readonly "${LOOP}p2" > "$RUN/btrfs-final-p2-after-resize.log" 2>&1 || die "p2 btrfs check after resize failed"
+  mkfs.ext4 -F -q -U "$THREE_P3_UUID" -L primary "${LOOP}p3"
+  set +e
+  e2fsck -fn "${LOOP}p3" > "$RUN/e2fsck-p3.log" 2>&1
+  P3_RC=$?
+  set -e
+  [[ $P3_RC -le 1 ]] || die "p3 e2fsck failed"
+  sfdisk --json "$IMG" | python3 -c '
+import json, sys
+parts = json.load(sys.stdin)["partitiontable"]["partitions"]
+assert len(parts) == 3, parts
+assert (parts[0]["start"], parts[0]["size"]) == (32768, 1046528), parts[0]
+assert (parts[1]["start"], parts[1]["size"]) == (1081344, 12582912), parts[1]
+assert (parts[2]["start"], parts[2]["size"]) == (13664256, 134217728), parts[2]
+'
+fi
+
 losetup -d "$LOOP"
 LOOP=""
+sgdisk -v "$IMG" | grep -q 'No problems found' || die 'final sgdisk -v failed'
 
 STEM="fnnas_rockchip_gm800_k${KERNEL_RELEASE%.trim}"
 mkdir -p "$OUTDIR"
+
+if [[ "$LAYOUT" == "p1-p2-p3" ]]; then
+  log "Package three-partition flash bundle (partition-level, no head16, no 100G full-disk write)"
+  bash "$REPO/tools/build-gm800-3part-bundle.sh" \
+    --image "$IMG" --outdir "$OUTDIR" --stem "${STEM}-three-partition"
+  info "Bundle layout: P1=511MiB BOOT + P2=6GiB ROOTFS + P3=64GiB primary + ~46GiB unallocated tail"
+  info "Loader LBA 34..32767 excluded and untouched at flash time."
+  exit 0
+fi
+
 OUT="$OUTDIR/${STEM}-test.img.gz"
 PARTIAL="$OUT.partial.$$"
 gzip -9 -n -c "$IMG" > "$PARTIAL"

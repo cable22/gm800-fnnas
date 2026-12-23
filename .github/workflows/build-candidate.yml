@@ -29,6 +29,14 @@ on:
         required: false
         type: string
         default: ''
+      layout:
+        description: 'Partition layout: p1-p2 (ophub P1/P2 img.gz) or p1-p2-p3 (P1 511M + P2 6G + P3 64G + ~46G free, loader-safe tar.gz bundle)'
+        required: false
+        type: choice
+        options:
+          - p1-p2-p3
+          - p1-p2
+        default: p1-p2-p3
       publish_release:
         description: 'Create a test GitHub Release only after offline candidate gates pass'
         required: false
@@ -102,31 +110,25 @@ jobs:
             --base-sha256 '${{ inputs.base_sha256 }}'
             --kernel-commit '${{ inputs.kernel_commit }}'
             --kernel-release 6.18.18-trim
+            --layout '${{ inputs.layout }}'
             --dtb "$GITHUB_WORKSPACE/dist/dtb/rk3566-gm800.dtb"
             --outdir "$GITHUB_WORKSPACE/dist"
             --workdir "$RUNNER_TEMP/gm800-build"
           )
           if [[ -d "$RUNNER_TEMP/gm800-modules" ]]; then
-            args=(
-              --base "$RUNNER_TEMP/${{ inputs.base_asset }}"
-              --base-sha256 '${{ inputs.base_sha256 }}'
-              --kernel-commit '${{ inputs.kernel_commit }}'
-              --kernel-release 6.18.18-trim
-              --module-dir "$RUNNER_TEMP/gm800-modules"
-              --dtb "$GITHUB_WORKSPACE/dist/dtb/rk3566-gm800.dtb"
-              --outdir "$GITHUB_WORKSPACE/dist"
-              --workdir "$RUNNER_TEMP/gm800-build"
-            )
+            args+=(--module-dir "$RUNNER_TEMP/gm800-modules")
           fi
           sudo bash tools/build-gm800-fnnas-image.sh "${args[@]}"
 
       - name: Upload candidate artifact
         uses: actions/upload-artifact@v4
         with:
-          name: gm800-fnnas-candidate-${{ inputs.release_tag }}-${{ github.sha }}
+          name: gm800-fnnas-candidate-${{ inputs.layout }}-${{ github.sha }}
           path: |
             dist/*.img.gz
             dist/*.img.gz.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
             dist/*.manifest.txt
           retention-days: 30
           if-no-files-found: warn
@@ -135,11 +137,12 @@ jobs:
         if: inputs.publish_release
         run: |
           cat > dist/RELEASE_NOTES.md <<EOF
-          ## GM800 FnNAS candidate
+          ## GM800 FnNAS candidate (layout: ${{ inputs.layout }})
 
-          - This is a pure FnNAS p1/p2 candidate, not an Android or dual-system package.
-          - It contains no private GM800 head16/loader or private SSH identity.
-          - Offline checks must be followed by real GM800 cold boot validation.
+          - Layout \`${{ inputs.layout }}\`: p1-p2 = pure BOOT(511M)/ROOTFS(6G) .img.gz; p1-p2-p3 = P1 511M + P2 6G + P3 64G + ~46G unallocated tail for future Android, delivered as a partition-level .tar.gz flash bundle.
+          - The p1-p2-p3 bundle preserves existing head16/U-Boot (LBA 34..32767) and writes only GPT head/tail, P1 and P2, formatting P3 fresh (~6.5 GiB written, not 100+ GiB).
+          - This package excludes private GM800 head16/loader, SSH host keys and personal credentials.
+          - For p1-p2-p3 flashing on GM800: unpack on a root filesystem running from U-Disk (or another disk), run bash flash-three-partition.sh for dry-run, then add --write.
           EOF
 
       - name: Publish test release
@@ -153,5 +156,7 @@ jobs:
           files: |
             dist/*.img.gz
             dist/*.img.gz.sha256
+            dist/*.tar.gz
+            dist/*.tar.gz.sha256
             dist/*.manifest.txt
           fail_on_unmatched_files: true
