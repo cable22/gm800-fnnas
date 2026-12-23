@@ -1,0 +1,10 @@
+[Unit]
+Description=GM800 keep DSI panel unblanked (6.18 panel-simple fix companion)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "echo 0 > /sys/class/graphics/fb0/blank; for b in /sys/class/backlight/*/; do echo 0 > $b/bl_power; echo 255 > $b/brightness; done"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

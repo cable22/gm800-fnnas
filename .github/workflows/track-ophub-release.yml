@@ -1,0 +1,69 @@
+name: track-ophub-release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check latest ophub FnNAS release
+        id: check
+        run: |
+          bash tools/check-ophub-release.sh .github/ophub-last-release.txt | tee release.env
+          cat release.env >> "$GITHUB_OUTPUT"
+      - name: Create tracking issue
+        if: steps.check.outputs.NEW_RELEASE == '1'
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          script: |
+            const fs = require('fs');
+            const env = fs.readFileSync('release.env', 'utf8');
+            const get = (key) => (env.match(new RegExp('^' + key + '=(.*)$', 'm')) || [])[1] || '';
+            const tag = get('LATEST_TAG');
+            const asset = get('ASSET_NAME');
+            const url = get('ASSET_URL');
+            const title = `ophub upstream released ${tag}`;
+            const body = [
+              'Detected a new ophub FnNAS release:', '',
+              `- tag: \`${tag}\``,
+              `- asset: \`${asset}\``,
+              `- url: ${url}`, '',
+              'Next steps:',
+              '1. Lock the full 40-character Linux 6.18 source commit.',
+              '2. Extract headers/Module.symvers from the exact mother image.',
+              '3. Rebuild every GM800 module for that kernel release.',
+              '4. Run build-candidate and real-device cold boot validation.',
+              '5. Do not publish as a formal release before real hardware validation.'
+            ].join('\n');
+            const issues = await github.rest.issues.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              state: 'open',
+              labels: 'ophub-tracking',
+              per_page: 100
+            });
+            if (!issues.data.some((issue) => issue.title === title)) {
+              await github.rest.issues.create({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                title,
+                body,
+                labels: ['ophub-tracking']
+              });
+            }
+      - name: Update last-seen release state
+        if: steps.check.outputs.NEW_RELEASE == '1'
+        run: |
+          printf '%s\n' '${{ steps.check.outputs.LATEST_TAG }}' > .github/ophub-last-release.txt
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add .github/ophub-last-release.txt
+          git diff --cached --quiet || git commit -m 'chore: track ophub FnNAS release ${{ steps.check.outputs.LATEST_TAG }}'
+          git push

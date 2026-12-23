@@ -1,0 +1,155 @@
+name: build-candidate
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_commit:
+        description: 'ophub/linux-6.18.y full 40-character commit'
+        required: true
+        type: string
+      release_tag:
+        description: 'ophub/fnnas release tag, e.g. fnnas_rockchip_1253'
+        required: true
+        type: string
+      base_asset:
+        description: 'Exact official .img.gz asset name'
+        required: true
+        type: string
+      base_sha256:
+        description: 'SHA-256 of the exact official .img.gz asset'
+        required: true
+        type: string
+      module_bundle_url:
+        description: 'Public HTTPS URL for a fixed GM800 module bundle tar.gz'
+        required: false
+        type: string
+        default: ''
+      module_bundle_sha256:
+        description: 'SHA-256 of the GM800 module bundle'
+        required: false
+        type: string
+        default: ''
+      publish_release:
+        description: 'Create a test GitHub Release only after offline candidate gates pass'
+        required: false
+        type: boolean
+        default: false
+      release_name:
+        description: 'Release tag, required only when publish_release=true'
+        required: false
+        type: string
+        default: ''
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validate inputs
+        run: |
+          [[ '${{ inputs.kernel_commit }}' =~ ^[0-9a-f]{40}$ ]] || { echo 'kernel_commit must be 40 lowercase hex characters' >&2; exit 1; }
+          [[ '${{ inputs.release_tag }}' =~ ^[A-Za-z0-9._-]+$ ]] || { echo 'invalid release_tag' >&2; exit 1; }
+          [[ '${{ inputs.base_asset }}' =~ ^[A-Za-z0-9._-]+\.img\.gz$ ]] || { echo 'invalid base_asset' >&2; exit 1; }
+          [[ '${{ inputs.base_sha256 }}' =~ ^[0-9a-f]{64}$ ]] || { echo 'invalid base_sha256' >&2; exit 1; }
+          if [[ '${{ inputs.publish_release }}' == 'true' ]]; then
+            [[ '${{ inputs.release_name }}' =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || { echo 'release_name is required for publish_release' >&2; exit 1; }
+          fi
+
+      - name: Install image tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y btrfs-progs cpp dosfstools dtc e2fsprogs gptfdisk kmod u-boot-tools util-linux
+
+      - name: Verify public adaptation assets
+        run: bash tools/verify-public-assets.sh
+
+      - name: Download fixed official mother image
+        run: |
+          url="https://github.com/ophub/fnnas/releases/download/${{ inputs.release_tag }}/${{ inputs.base_asset }}"
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 900 "$url" --output "$RUNNER_TEMP/${{ inputs.base_asset }}"
+          echo '${{ inputs.base_sha256 }}  $RUNNER_TEMP/${{ inputs.base_asset }}' | sha256sum -c -
+
+      - name: Download fixed GM800 module bundle
+        if: inputs.module_bundle_url != ''
+        env:
+          MODULE_URL: ${{ inputs.module_bundle_url }}
+          MODULE_SHA: ${{ inputs.module_bundle_sha256 }}
+        run: |
+          [[ "$MODULE_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo 'module_bundle_sha256 is required' >&2; exit 1; }
+          curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 900 "$MODULE_URL" --output "$RUNNER_TEMP/gm800-modules.tar.gz"
+          echo "$MODULE_SHA  $RUNNER_TEMP/gm800-modules.tar.gz" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/gm800-modules"
+          tar -xzf "$RUNNER_TEMP/gm800-modules.tar.gz" -C "$RUNNER_TEMP/gm800-modules"
+
+      - name: Build GM800 DTB from fixed kernel source
+        run: |
+          mkdir -p dist/dtb
+          bash tools/build-gm800-dtb.sh '${{ inputs.kernel_commit }}' dist/dtb/rk3566-gm800.dtb "$RUNNER_TEMP/dtb-build"
+
+      - name: Build candidate image
+        env:
+          JOBS: '4'
+        run: |
+          args=(
+            --base "$RUNNER_TEMP/${{ inputs.base_asset }}"
+            --base-sha256 '${{ inputs.base_sha256 }}'
+            --kernel-commit '${{ inputs.kernel_commit }}'
+            --kernel-release 6.18.18-trim
+            --dtb "$GITHUB_WORKSPACE/dist/dtb/rk3566-gm800.dtb"
+            --outdir "$GITHUB_WORKSPACE/dist"
+            --workdir "$RUNNER_TEMP/gm800-build"
+          )
+          if [[ -d "$RUNNER_TEMP/gm800-modules" ]]; then
+            args=(
+              --base "$RUNNER_TEMP/${{ inputs.base_asset }}"
+              --base-sha256 '${{ inputs.base_sha256 }}'
+              --kernel-commit '${{ inputs.kernel_commit }}'
+              --kernel-release 6.18.18-trim
+              --module-dir "$RUNNER_TEMP/gm800-modules"
+              --dtb "$GITHUB_WORKSPACE/dist/dtb/rk3566-gm800.dtb"
+              --outdir "$GITHUB_WORKSPACE/dist"
+              --workdir "$RUNNER_TEMP/gm800-build"
+            )
+          fi
+          bash tools/build-gm800-fnnas-image.sh "${args[@]}"
+
+      - name: Upload candidate artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: gm800-fnnas-candidate-${{ inputs.release_tag }}-${{ github.sha }}
+          path: |
+            dist/*.img.gz
+            dist/*.img.gz.sha256
+            dist/*.manifest.txt
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Prepare release notes
+        if: inputs.publish_release
+        run: |
+          cat > dist/RELEASE_NOTES.md <<EOF
+          ## GM800 FnNAS candidate
+
+          - This is a pure FnNAS p1/p2 candidate, not an Android or dual-system package.
+          - It contains no private GM800 head16/loader or private SSH identity.
+          - Offline checks must be followed by real GM800 cold boot validation.
+          EOF
+
+      - name: Publish test release
+        if: inputs.publish_release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.release_name }}
+          name: ${{ inputs.release_name }}
+          body_path: dist/RELEASE_NOTES.md
+          prerelease: true
+          files: |
+            dist/*.img.gz
+            dist/*.img.gz.sha256
+            dist/*.manifest.txt
+          fail_on_unmatched_files: true

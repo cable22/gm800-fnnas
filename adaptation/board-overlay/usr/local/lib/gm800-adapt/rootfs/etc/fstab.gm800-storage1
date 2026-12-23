@@ -1,0 +1,12 @@
+# GM800 存储空间1：内置 eMMC p17（md0 → LVM → ext4）
+#
+# 设备上实际 UUID 必须是目标机的；本文件是模板 + 应用脚本的输入。
+# 由 fnnas-upgrade.sh 在升级后按目标机实际 UUID 重写。
+#
+# 分区链：mmcblk2p17 (linux_raid_member) → md0 (RAID1 单盘) → LVM VG trim_* → LV 0
+# 挂载点：/vol01（fnOS 存储空间1 的命名惯例，见 filestor_service）
+#
+# 应用方式：
+#   VOL_UUID=$(blkid -s UUID -o value /dev/mapper/$(lvs --noheadings -o lv_name | tr -d ' '))
+#   生成一行写入 /etc/fstab
+UUID=__VOL_UUID__  /vol01  ext4  defaults,noatime,nofail,x-systemd.device-timeout=10  0 2

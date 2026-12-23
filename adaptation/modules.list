@@ -1,0 +1,26 @@
+# scope target-path [tree-source-path [sha256]]; both = initrd + rootfs
+both kernel/drivers/gpu/drm/panel/panel-simple.ko
+both kernel/drivers/input/touchscreen/gslx6801-ts.ko
+both kernel/drivers/input/keyboard/gpio_keys.ko
+both kernel/sound/soc/rockchip/snd-soc-rockchip-multi-dais.ko
+both kernel/sound/soc/rockchip/snd-soc-rockchip-trcm.ko
+both kernel/sound/soc/rockchip/snd-soc-rockchip-dlp.ko
+both kernel/sound/soc/rockchip/snd-soc-rockchip-utils.ko
+both kernel/sound/soc/rockchip/snd-soc-rockchip-i2s-tdm.ko
+both kernel/sound/soc/rockchip/snd-soc-rockchip-pdm.ko
+both kernel/sound/soc/codecs/snd-soc-dummy-codec.ko
+rootfs kernel/drivers/media/common/videobuf2/videobuf2-cma-sg.ko
+rootfs kernel/drivers/phy/rockchip/phy-rockchip-csi2-dphy-hw.ko
+rootfs kernel/drivers/phy/rockchip/phy-rockchip-csi2-dphy.ko
+rootfs kernel/drivers/media/platform/rockchip/isp/video_rkisp.ko
+rootfs kernel/drivers/media/i2c/hi846.ko
+rootfs kernel/drivers/gpu/drm/panfrost/panfrost.ko
+rootfs kernel/drivers/devfreq/rockchip_dmc_common.ko
+rootfs kernel/drivers/devfreq/rockchip_dmc_bsp.ko
+rootfs kernel/drivers/char/hw_random/rockchip-rng.ko
+rootfs kernel/drivers/media/platform/rockchip/rga/rockchip-rga.ko drivers/media/platform/rockchip/rga/rockchip-rga.ko a374d6be7e2d2f359fb42805e5ea9d588f34d54603e799dc15a1376b0161b317
+rootfs updates/trim/rk_vcodec/rknpu.ko drivers/rknpu/rknpu.ko ed30924e49de1b35e28f7543b7bfe0d507ff564aa2de8bf4011f14aea7499845
+rootfs kernel/drivers/media/rc/gpio-ir-recv.ko /opt/workspace/gm800/debug/build/out/fnnas618/ir-gpio/gpio-ir-recv.ko 0eedbe5d827eb7760d61146b41e4d1443935fa2b39bdd5a392877bfd46377ad6
+rootfs kernel/drivers/media/rc/ir-nec-decoder.ko /opt/workspace/gm800/debug/build/out/fnnas618/ir-gpio/ir-nec-decoder.ko 640900f9aa7e5ef452bba32c0d883b2d14f53182bb9893ebc33550a430d8e3e3
+rootfs kernel/drivers/media/rc/keymaps/rc-gm800.ko /opt/workspace/gm800/debug/build/out/fnnas618/ir-gpio/rc-gm800.ko e481fcbba585f3956d89b3a4575061c42007d33409bd074fe21e68edeb99eeda
+rootfs updates/trim/zed-wiegand.ko /opt/workspace/gm800/debug/build/out/fnnas618/wiegand/zed-wiegand.ko 2428c1aca212f103dd58eed4b469db9b080ea67e03689b69797d7d10b4303c79

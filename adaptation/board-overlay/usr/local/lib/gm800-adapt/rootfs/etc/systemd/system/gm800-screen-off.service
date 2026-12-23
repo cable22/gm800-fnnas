@@ -1,0 +1,24 @@
+[Unit]
+Description=GM800 auto screen-off after boot (NAS mode)
+# 不写 After=multi-user.target：oneshot + WantedBy=multi-user.target 会不被拉起（§1.4）
+# 保留为手动工具：gm800-screen.sh off 仍走它。
+# 不要再 enable 这个 timer —— 屏幕策略已统一交给 gm800-screen-idle.service
+# （空闲熄屏 + 任意输入唤醒）。开机 60s 无条件熄屏会和“有操作就亮”冲突。
+# 靠 screen-on.service 把屏先点亮；手动触发才用本 unit。
+After=gm800-screen-on.service
+
+[Service]
+Type=oneshot
+# 三层都关，缺一不可（2026-11-19 冷启动实测）：
+#   fb0/blank=1        → 关 fbcon 刷新 / DSI 停送帧
+#   bl_power=4         → pwm-backlight 的 powerdown 请求
+#   brightness=0       → 真正把 PWM duty 压到 0；只写 bl_power 时
+#                        panel-simple 会把 brightness 回弹成 255，
+#                        PWM 保持 25000/25000（满占空比 = 背光全亮）
+# 不写 fbcon/rotate（§1.4 硬边界：方向由内核自设）
+ExecStart=/bin/sh -c "echo 1 > /sys/class/graphics/fb0/blank; for b in /sys/class/backlight/*/; do echo 4 > $b/bl_power; echo 0 > $b/brightness; done"
+
+# 故意的：没有 [Install]。
+# 60s 的延迟放在 .timer 的 OnBootSec 里 —— 若写成 Type=oneshot +
+# WantedBy=multi-user.target + ExecStartPre=sleep 60，multi-user.target 会
+# 等这 60 秒才 reached，`systemctl is-system-running` 长期停在 starting。

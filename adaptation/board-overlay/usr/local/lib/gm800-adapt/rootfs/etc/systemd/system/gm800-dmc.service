@@ -1,0 +1,10 @@
+[Unit]
+Description=GM800 RK3568 DDR devfreq (6.12 BSP port)
+
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c "modprobe rockchip_dmc_common && modprobe rockchip_dmc_bsp"
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

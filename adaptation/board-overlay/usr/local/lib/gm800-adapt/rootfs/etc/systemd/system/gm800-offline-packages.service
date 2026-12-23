@@ -1,0 +1,12 @@
+[Unit]
+Description=GM800 offline package dependencies
+After=local-fs.target
+Before=upnp.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gm800-install-offline-packages
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

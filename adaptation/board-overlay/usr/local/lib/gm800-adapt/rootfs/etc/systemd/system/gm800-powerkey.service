@@ -1,0 +1,12 @@
+[Unit]
+Description=GM800 power key toggles screen (logind poweroff disabled)
+After=gm800-screen-on.service systemd-logind.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 /usr/local/bin/gm800-powerkey.py
+Restart=always
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

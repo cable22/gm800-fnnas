@@ -1,0 +1,12 @@
+#!/bin/sh
+# GM800 板级适配：内核 deb 安装后由 dpkg 自动触发（排在官方钩子之后）。
+version="$1"
+if [ -z "$version" ]; then
+    version=$(ls -1 /boot/vmlinuz-* 2>/dev/null | sort -V | tail -1 | sed 's|/boot/vmlinuz-||')
+fi
+[ -n "$version" ] || exit 0
+if [ -n "${DEB_MAINT_PARAMS:-}" ]; then
+    set -- $DEB_MAINT_PARAMS
+    [ "${1:-}" = "configure" ] || exit 0
+fi
+exec /usr/local/bin/gm800-apply-adaptation.sh --kernel "$version" --write >>/var/log/gm800-adapt.log 2>&1

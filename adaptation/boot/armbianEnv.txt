@@ -1,0 +1,10 @@
+verbosity=4
+bootlogo=false
+console=both
+earlycon=on
+extraargs=cma=256M ignore_loglevel keep_bootcon
+overlay_prefix=rk3566
+fdtfile=rockchip/rk3566-gm800.dtb
+rootdev=UUID=3aa9d59d-ad0a-471b-9c85-d08f3236b7a6
+rootfstype=btrfs
+extraboardargs=net.ifnames=0

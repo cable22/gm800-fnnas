@@ -1,0 +1,14 @@
+[Unit]
+Description=GM800 idle auto screen-off (wake on any input)
+# 屏幕策略只在本 unit 一处。旧的 gm800-screen-off.timer 已停用 ——
+# 它在开机 60s 无条件熄屏，和“有操作就亮”冲突。
+After=gm800-screen-on.service gm800-powerkey.service
+
+[Service]
+Type=simple
+ExecStart=/usr/local/bin/gm800-screen-idle 300
+Restart=always
+RestartSec=2s
+
+[Install]
+WantedBy=multi-user.target

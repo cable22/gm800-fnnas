@@ -1,0 +1,1878 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * GM800 国美云平板 (RK3566, 800x1280 竖屏)
+ *
+ * 底板取 Rockchip RK3566 BOX DEMO V10 平台：电源树 (vdd_cpu/vdd_logic 用 pwm-regulator,
+ * 无 PMIC)、eMMC、SDIO WiFi、GMAC1、USB 全部与本机实测一致。
+ * 屏幕 / 触摸 / 背光 / 按键参数取自原厂 4.19 dtb(rk-kernel-fdt)，并用实机
+ * /sys/kernel/debug/gpio、/sys/kernel/debug/pwm、/sys/class/backlight 交叉验证。
+ *
+ * 硬件实测与候选值：
+ *   - panel : 800x1280, 4-lane DSI; stock DTB=77.96MHz; candidate=78.08MHz;
+ *             reset=GPIO0_D5(低有效)、enable=GPIO0_C7(高有效)
+ *   - 背光  : **面板亮度 = backlight1 / pwm@fe6e0010 (别名 pwm5) 25kHz，无使能脚**；
+ *             backlight(pwm4/fe6e0000)+GPIO0_C0 是另一路电源轨（保留高电平）；
+ *             backlight2(pwm6/fe6e0020, 1kHz)+GPIO0_C1 是摄像头供电，勿当背光。
+ *             依据：原厂 DTB panel 节点 `backlight = <0x85>`，phandle 0x85 = backlight1；
+ *             社区同机实测 gm800-screen-toggle.sh 亦指认 fe6e0010 为真背光。
+ *   - 触摸  : GSLX6801 @ i2c1 0x40, IRQ = GPIO0_B5, RST = GPIO0_B6 (IC 坐标 1280x800)
+ *   - WiFi  : AIC8800 SDIO @ sdmmc1(fe2c0000), WL_REG_ON = GPIO0_B1, rst = GPIO2_B1
+ *   - 以太网: GMAC1(fe010000) RMII + RTL8201F (PHY id 0x001cc816, 100M)
+ *   - 电源键: GPIO0_A3 低有效；来电键 GPIO4_D1
+ */
+
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/interrupt-controller/irq.h>
+#include <dt-bindings/pinctrl/rockchip.h>
+#include <dt-bindings/display/drm_mipi_dsi.h>
+
+/* include/uapi/linux/input-event-codes.h 里的值（内核树里只以符号链接形式供 dts 使用） */
+#define KEY_POWER		116
+#define KEY_PHONE		169
+#define KEY_VOLUMEDOWN		114
+#define KEY_VOLUMEUP		115
+#define KEY_MENU		139
+#define KEY_BACK		158
+#include "rk3566-box-demo-v10.dtsi"
+
+/ {
+	model = "GM800 RK3566 Tablet (800x1280)";
+	compatible = "rockchip,rk3566-gm800", "rockchip,rk3566";
+
+	/* 🔴 学自 armbian 的板级 dts（rk3566-h96-tvbox.dts / rk3566-panther-x2.dts
+	 * / rk3566-odroid-m1s.dts 全部都有这个节点）：把串口控制台写进 DT 本身。
+	 *
+	 * 2026-10-29 教训：不写它 + U-Boot 也漏 `setenv bootargs` 时，内核照常启动、
+	 * CPU 正常上线，但串口一个字都不吐，看上去和挂死一模一样，白白浪费两分多钟。
+	 * 有了 stdout-path，内核自己就能找到 console，不再依赖 U-Boot 传参。
+	 */
+	chosen {
+		stdout-path = "serial2:1500000n8";
+	};
+
+	/* WiFi 模块 WL_REG_ON：原厂 dts wifi_wl-gpios = GPIO0_B1，实机 out hi */
+	vcc_wifi: vcc-wifi {
+		compatible = "regulator-fixed";
+		regulator-name = "vcc_wifi";
+		gpio = <&gpio0 RK_PB1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	/* 🔴 2026-10-29 修正：panel 挂的**不是**这一路。
+	 * 原厂 DTB 里 panel 节点写的是 `backlight = <0x85>`，phandle 0x85 = `backlight1`
+	 * （pwm@fe6e0010 = 别名 pwm5，25 kHz，**无 enable-gpios**）。
+	 * 同一台机器上的社区实测（mkktop/gm800-gui 的 gm800-screen-toggle.sh）印证：
+	 *   TRUE backlight = backlight1 (fe6e0010)；backlight (fe6e0000) = 第二路 PWM 轨；
+	 *   backlight2 (fe6e0020) = 摄像头供电（vcc-camera），不要当背光用。
+	 * 下面这个节点保留原厂形态（pwm4 + GPIO0_C0 使能），作为电源轨维持高电平，
+	 * 面板亮度走 backlight_panel。
+	 */
+	backlight_rail: backlight-rail {
+		compatible = "pwm-backlight";
+		pwms = <&pwm4 0 25000 0>;
+		brightness-levels = <
+			0 20 20 21 21 22 22 23 23 24 24 25 25 26 26 27
+			27 28 28 29 29 30 30 31 31 32 32 33 33 34 34 35
+			35 36 36 37 37 38 38 39 40 41 42 43 44 45 46 47
+			48 49 50 50 51 52 53 54 55 55 56 57 58 59 60 61
+			62 63 64 64 65 65 66 67 68 69 70 71 71 72 73 74
+			75 76 77 78 79 79 80 81 82 83 84 85 86 86 87 88
+			89 90 91 92 93 94 94 95 96 97 98 99 100 101 101 102
+			103 104 105 106 107 107 108 109 110 111 112 113 114 115 115 116
+			117 118 119 120 121 122 123 123 124 125 126 127 128 129 130 130
+			131 132 133 134 135 136 136 137 138 139 140 141 142 143 143 144
+			145 146 147 147 148 149 150 151 152 153 154 155 156 156 157 158
+			159 157 158 159 160 161 162 162 163 164 165 166 167 168 169 169
+			170 171 172 173 174 175 175 176 177 178 179 180 181 182 182 183
+			184 185 186 187 188 189 190 190 191 192 193 194 195 196 197 197
+			198 199 200 201 202 203 204 204 205 206 207 208 209 209 210 211
+			212 213 213 214 214 215 215 216 216 217 217 218 218 219 219 220
+		>;
+		default-brightness-level = <200>;
+		enable-gpios = <&gpio0 RK_PC0 GPIO_ACTIVE_HIGH>;
+		status = "okay";
+	};
+
+	/* 面板真正的背光：原厂 backlight1（pwm5 = fe6e0010），无使能脚 */
+	backlight_panel: backlight-panel {
+		compatible = "pwm-backlight";
+		pwms = <&pwm5 0 25000 0>;
+		brightness-levels = <
+			0 20 20 21 21 22 22 23 23 24 24 25 25 26 26 27
+			27 28 28 29 29 30 30 31 31 32 32 33 33 34 34 35
+			35 36 36 37 37 38 38 39 40 41 42 43 44 45 46 47
+			48 49 50 50 51 52 53 54 55 55 56 57 58 59 60 61
+			62 63 64 64 65 65 66 67 68 69 70 71 71 72 73 74
+			75 76 77 78 79 79 80 81 82 83 84 85 86 86 87 88
+			89 90 91 92 93 94 94 95 96 97 98 99 100 101 101 102
+			103 104 105 106 107 107 108 109 110 111 112 113 114 115 115 116
+			117 118 119 120 121 122 123 123 124 125 126 127 128 129 130 130
+			131 132 133 134 135 136 136 137 138 139 140 141 142 143 143 144
+			145 146 147 147 148 149 150 151 152 153 154 155 156 156 157 158
+			159 157 158 159 160 161 162 162 163 164 165 166 167 168 169 169
+			170 171 172 173 174 175 175 176 177 178 179 180 181 182 182 183
+			184 185 186 187 188 189 190 190 191 192 193 194 195 196 197 197
+			198 199 200 201 202 203 204 204 205 206 207 208 209 209 210 211
+			212 213 213 214 214 215 215 216 216 217 217 218 218 219 219 220
+		>;
+		default-brightness-level = <200>;
+		status = "okay";
+	};
+
+	gpio_keys: gpio-keys {
+		compatible = "gpio-keys";
+		autorepeat;
+		status = "okay";
+
+		/* 🔴 2026-11-06 更正：电源键**不在**这个节点里。
+		 *
+		 * 原厂 gm800_stock.dts:4961-4993 是两个节点：
+		 *     /gpio-keys        compatible="gpio-keys"         -> 只有 key-call(0x57=87)
+		 *     /gpio-keys-polled compatible="gpio-keys-polled"  -> 只有 key-power(0x74=116)
+		 * 我们之前把 key-power 挪进了中断式的 gpio-keys，结果设备注册成功
+		 * （/proc/bus/input/devices 里有 "gpio-keys"），但 GPIO0_A3 走中断
+		 * **一次事件都不产生** —— 启动菜单按电源键确认毫无反应，每次 10 s
+		 * 超时走默认项。
+		 *
+		 * 证据：Android 4.19 下 `getevent -p` 实测——
+		 *     gpio-keys        -> KEY 0057（Call）
+		 *     gpio-keys-polled -> KEY 0074（Power）
+		 * 与上面原厂分区完全一致。别"优化"成合并节点。 */
+		key-call {
+			label = "Call Key";
+			linux,code = <87>;
+			gpios = <&gpio4 RK_PD1 GPIO_ACTIVE_LOW>;
+			debounce-interval = <20>;
+			wakeup-source;
+		};
+	};
+
+	/* 电源键：**必须**用 gpio-keys-polled，照抄原厂 gm800_stock.dts:4976。
+	 * 原厂 poll-interval = 0x64 = 100 ms、debounce 2 ms，且**没有** wakeup-source
+	 *（唤醒是 PMIC 的活）。删掉这个节点 = 电源键彻底失灵。 */
+	gpio_keys_polled: gpio-keys-polled {
+		compatible = "gpio-keys-polled";
+		poll-interval = <100>;
+		autorepeat;
+		status = "okay";
+
+		key-power {
+			label = "Power Key";
+			linux,code = <KEY_POWER>;
+			gpios = <&gpio0 RK_PA3 GPIO_ACTIVE_LOW>;
+			debounce-interval = <2>;
+		};
+	};
+
+	/* 🔴 LED：保留原厂能力（2026-11-03 补）
+	 *
+	 * 原厂 gm800_stock.dts:4708-4722 有两个灯：
+	 *     work_led  gpios = <&gpio0 19 ACTIVE_HIGH>   trigger = "timer"
+	 *     power_led gpios = <&gpio0 10 ACTIVE_HIGH>   trigger = "backlight"
+	 *                                                  default-state = "on"
+	 *
+	 * 继承的 rk3566-box-demo-v10.dtsi 里 `/gpio-leds` 已有 `work-led`
+	 * （GPIO0_C3 = pin 19，trigger "timer"）—— 与原厂 work_led **引脚和触发都一致**，
+	 * 直接沿用，不重复定义。
+	 * 但它另外塞了一个 `ir-led`（GPIO4_C5），原厂没有这颗灯，本机也未有红外实测
+	 * 记录；不去动它（删了万一那个脚还兼别的用途），但**不要把它当功能依据**。
+	 *
+	 * 真正缺的是 power_led，这里补上。
+	 *
+	 * ⚠ 证据等级 [原厂]：只有原厂 DTS 一个来源，我们**还没有**该脚的
+	 *   /sys/kernel/debug/gpio 实测记录。上机后用
+	 *   `cat /sys/kernel/debug/gpio | grep -i led` 复核，再决定是否算"已实现"。
+	 */
+	gpio-leds {
+		power_led {
+			gpios = <&gpio0 RK_PB2 GPIO_ACTIVE_HIGH>;	/* GPIO0_B2 = pin 10 */
+			linux,default-trigger = "backlight";
+			default-state = "on";
+		};
+	};
+
+	/* 🔴 ADC 按键（音量+/−；菜单/返回**硬件没装**）—— 2026-10-29 从安卓运行时真机 DT 抄回。
+	 *
+	 * ⚠ 2026-11-03 实测：本机**只有音量+ 和音量− 两个 ADC 键**，菜单键/返回键
+	 *   在机器上没有实体按键（用户确认）。下面 menu-key / back-key 两档保留是因为
+	 *   安卓侧 DT 就是这么写的、且阈值不能改（改任何一位都会串键），但它们永远
+	 *   不会触发。不要再花时间去“补测”这两个键。
+	 *
+	 * 安卓 `/sys/firmware/fdt` 里：
+	 *   adc-keys {
+	 *       compatible = "adc-keys";
+	 *       io-channels = <&saradc 0>;   io-channel-names = "buttons";
+	 *       keyup-threshold-microvolt = <0x1b7740>;   // 1,800,000 µV
+	 *       poll-interval = <0x64>;                   // 100 ms
+	 *       vol-up-key   code 0x73(115) threshold 0x48a1c  (297,500 µV)
+	 *       vol-down-key code 0x72(114) threshold 0x6d6    (1,750 µV)
+	 *       menu-key     code 0x8b(139) threshold 0xef420  (980,000 µV)
+	 *       back-key     code 0x9e(158) threshold 0x13eb9c (1,304,988 µV)
+	 *   }
+	 * saradc 的 vref-supply = vcc_1v8（phandle 0xf2），所以 keyup 阈值正好 1.8 V 满量程。
+	 *
+	 * 内核侧不需要额外模块：ophub 6.12.69 的 config 里
+	 *   CONFIG_KEYBOARD_ADC=y  CONFIG_ROCKCHIP_SARADC=y
+	 * 都是内建。
+	 *
+	 * ⚠ **阈值不是照抄原厂，已按本机实测修正（2026-11-04）**。
+	 *   原厂 DTS 的 vol-up 297500 换算成窗口是 `[139,199]`
+	 *   （`adcval = μV/(1800000/1024) = μV/1757`，窗口 = adcval±30），
+	 *   而本机 U-Boot 实读 **247–251**，永远命中不了 —— 这就是音量加键
+	 *   在 U-Boot 菜单和 Linux 用户态一直没反应的根因。
+	 *   本机实测：全松开 1023 / 音量加 247–251 / 音量减 19–23。
+	 *   现取值 vol-up 437500(=249×1757)、vol-down 38600(=22×1757)。
+	 *
+	 * ⚠ menu/back 保留原厂值：这两个键硬件没装，改了也没法验证。
+	 *
+	 * 注：`vcc_1v8` 已经在 include 链里存在（regulator-fixed，1.8 V，
+	 * 由 vcc5v0_sys 供电，always-on），直接复用，不要在这里重复定义 ——
+	 * 重复 label 会让 dtc 报 duplicate_label 并整棵树编译失败。
+	 */
+	adc_keys: adc-keys {
+		compatible = "adc-keys";
+		io-channels = <&saradc 0>;
+		io-channel-names = "buttons";
+		keyup-threshold-microvolt = <1800000>;
+		poll-interval = <100>;
+		status = "okay";
+
+		vol-up-key {
+			label = "volume up";
+			linux,code = <KEY_VOLUMEUP>;
+			/* 实测 raw 249 → 249×1757。原厂 297500 在真机上不成立 */
+			press-threshold-microvolt = <437500>;
+		};
+
+		vol-down-key {
+			label = "volume down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			/* 实测 raw 22 → 22×1757，窗口 [0,51]，比 1750 多留余量 */
+			press-threshold-microvolt = <38600>;
+		};
+
+		/* 🔴 2026-11-06 新增：reset 是**独立按键**（装在主板上），
+		 * 与排线上的音量减**不是并联**。实测（26 s 窗口、raw 每秒一个）：
+		 *     reset   raw 11~14
+		 *     音量减  raw 18~25
+		 *     松开    raw 1023
+		 * 两者都报过 114 只是因为我们此前只定义了 vol-down-key 一个档位，
+		 * 6.12 的 adc-keys 用**最近邻**匹配 (drivers/input/keyboard/adc-keys.c)
+		 * 把两个分压点都归到了它。给 reset 单独一档即可稳定区分：
+		 *   reset   11.5×1757 ≈ 20200 µV
+		 *   vol-dn  22  ×1757 ≈ 38600 µV   （相距 18 mV，远超噪声）
+		 * 键码用 KEY_RESTART(408)：语义贴切，且不与 114/115/116 冲突。 */
+		reset-key {
+			label = "reset";
+			linux,code = <KEY_RESTART>;
+			press-threshold-microvolt = <20200>;
+		};
+
+		menu-key {
+			label = "menu";
+			linux,code = <KEY_MENU>;
+			press-threshold-microvolt = <980000>;
+		};
+
+		back-key {
+			label = "back";
+			linux,code = <KEY_BACK>;
+			press-threshold-microvolt = <1305500>;
+		};
+	};
+};
+
+/* ---------- 显示 ---------- */
+
+/* 原厂 DTB `pinctrl.lcd` 下的两个组，此前**完全漏掉**（本次补）：
+ *   lcd-rst-gpio    : rockchip,pins = <0 0x1d 0 0xff>  → GPIO0_D5 (bank0 pin29) func0=GPIO
+ *   lcd-enable-gpio : rockchip,pins = <0 0x17 0 0xff>  → GPIO0_C7 (bank0 pin23) func0=GPIO
+ * 写法参照同 SoC 平板参考板 rk3566-rk817-tablet-rkg11.dts:931-937。
+ * 缺这两组时 panel 的 enable/reset 引脚 IOMUX 不受 pinctrl 管理，
+ * gpiod_set_value() 可能不生效 ⇒ 面板进不了工作态（黑屏）。
+ */
+&pinctrl {
+	lcd {
+		lcd_rst_gpio: lcd-rst-gpio {
+			rockchip,pins = <0 RK_PD5 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+
+		lcd_enable_gpio: lcd-enable-gpio {
+			rockchip,pins = <0 RK_PC7 RK_FUNC_GPIO &pcfg_pull_none>;
+		};
+	};
+
+	/* 🔴 2026-11-18：RTC HYM8563 的 INT 脚（GPIO0_A5）必须显式配成 input + pull up。
+	 *
+	 * 原厂 stock dts 里 hym8563@51 有 `pinctrl-0 = <&rtc_int>`，rtc-int 组把
+	 * PA5 设成 GPIO func + pull up + schmitt trigger（`rockchip,pins = <0 5 0 0x101>`）。
+	 * 我们一直漏写，于是 U-Boot/早期 regulator 把 PA5 设成 output 后没人改回，
+	 * RTC probe 时 `gpiochip_lock_as_irq` 检测到 output 直接拒绝：
+	 *   "tried to flag a GPIO set as output for IRQ" → "unable to lock HW IRQ 5"
+	 *   → rtc-hym8563 probe -EIO。
+	 *
+	 * 把 PA5 显式配成 input + pull up，rtc-hym8563 才能正常 request IRQ。 */
+	rtc {
+		rtc_int: rtc-int {
+			rockchip,pins = <0 RK_PA5 RK_FUNC_GPIO &pcfg_pull_up>;
+		};
+	};
+};
+
+&pwm4 {
+	status = "okay";
+};
+
+&pwm5 {
+	/* 面板背光（原厂 backlight1 / pwm@fe6e0010） */
+	status = "okay";
+};
+
+&dsi0 {
+	status = "okay";
+
+	panel@0 {
+		status = "okay";
+		compatible = "simple-panel-dsi";
+		reg = <0>;
+		/* 原厂 panel 节点：backlight = <0x85>，0x85 = backlight1(pwm5) */
+		backlight = <&backlight_panel>;
+		/* 主线 panel-simple 强制要求 bpc ∈ {6,8}，缺省会直接拒绝 probe:
+		 *   panel-simple-dsi fe060000.dsi.0: Expected bpc in {6,8} but got: 0
+		 * 原厂 4.19 的 rockchip,panel 驱动容忍缺省值，主线不容忍。
+		 * RGB888 即 8bit，与原厂 dsi,format 一致。 */
+		bpc = <8>;
+		/* 2026-10-30：面板物理是 800x1280 竖装，要横向使用（1280x800）。
+                 *
+                 * 2026-11-18 更正：rotation = <270> **必须写**。§8.43 实测
+                 * （11-10 用户确认）横屏靠内核按这个值自设 fbcon/rotate=3，
+                 * 不需要也不允许在用户态再写 fbcon/rotate* sysfs。
+                 *
+                 * 历史误解（已作废）：曾以为 6.18 走通用 drm_fbdev_dma 不支持
+                 * fb_rotate，会交换宽高把 console 写歪。实测飞牛 6.18 走的是
+                 * **BSP 的 rockchip_drm_fbdev**（dmesg: `fb0: rockchipdrmfb
+                 * frame buffer device`），直接 screen_base = gem kvaddr，不做
+                 * orientation 宽高交换 —— 与 6.12 BSP 行为一致，rotation=270
+                 * 工作正常。
+                 *
+                 * ⇒ 横屏 = DTB `rotation = <270>` + 内核自设 fbcon/rotate=3。
+                 *   armbianEnv.txt 的 extraargs 不需要 fbcon=rotate。
+                 */
+                rotation = <270>;
+		reset-delay-ms = <60>;
+		enable-delay-ms = <120>;
+		prepare-delay-ms = <60>;
+		unprepare-delay-ms = <60>;
+		disable-delay-ms = <60>;
+		init-delay-ms = <60>;
+
+		width-mm = <108>;
+		height-mm = <172>;
+
+		dsi,flags = <(MIPI_DSI_MODE_VIDEO | MIPI_DSI_MODE_VIDEO_BURST |
+			      MIPI_DSI_MODE_LPM | MIPI_DSI_MODE_NO_EOT_PACKET)>;
+		dsi,format = <MIPI_DSI_FMT_RGB888>;
+		dsi,lanes = <4>;
+
+		/* 原厂序列：0x11 sleep-out(延时 120ms) / 0x29 display-on(延时 20ms) */
+		panel-init-sequence = <0x39780111 0x39140129>;
+		panel-exit-sequence = <0x05000128 0x05000110>;
+
+		/* 原厂 panel：enable-gpios = <&gpio0 0x17 0> → GPIO0_C7 高有效；
+		 *            reset-gpios  = <&gpio0 0x1d 1> → GPIO0_D5 低有效。
+		 * 此前只写了 reset，缺 enable 会让屏停留在未使能状态。 */
+		enable-gpios = <&gpio0 RK_PC7 GPIO_ACTIVE_HIGH>;
+		reset-gpios = <&gpio0 RK_PD5 GPIO_ACTIVE_LOW>;
+
+		/* 原厂 panel 有 pinctrl-names/pinctrl-0 = <&lcd_enable_gpio &lcd_rst_gpio>，
+		 * 我们此前漏掉，导致上面两个 gpio 的 IOMUX 没人管。本次补齐。 */
+		pinctrl-names = "default";
+		pinctrl-0 = <&lcd_enable_gpio>, <&lcd_rst_gpio>;
+
+		display-timings {
+			native-mode = <&dsi0_timing0>;
+
+			dsi0_timing0: timing0 {
+				clock-frequency = <78080000>;
+				hactive = <800>;
+				vactive = <1280>;
+				hfront-porch = <40>;
+				hsync-len = <8>;
+				hback-porch = <28>;
+				vfront-porch = <180>;
+				vsync-len = <8>;
+				vback-porch = <38>;
+				hsync-active = <0>;
+				vsync-active = <0>;
+				de-active = <0>;
+				pixelclk-active = <0>;
+			};
+		};
+
+		ports {
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			port@0 {
+				reg = <0>;
+
+				panel_in_dsi: endpoint {
+					remote-endpoint = <&dsi_out_panel>;
+				};
+			};
+		};
+	};
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@1 {
+			reg = <1>;
+
+			dsi_out_panel: endpoint {
+				remote-endpoint = <&panel_in_dsi>;
+			};
+		};
+	};
+};
+
+&dsi0_in_vp0 {
+	status = "disabled";
+};
+
+&dsi0_in_vp1 {
+	status = "okay";
+};
+
+&route_dsi0 {
+	status = "okay";
+	connect = <&vp1_out_dsi0>;
+};
+
+/*
+ * VOP2 平面分配（2026-10-30 实测结论）
+ *
+ * rockchip_drm_vop2.c: vop2_plane_mask_check() 要求「所有窗口必须全部分配、
+ * 且 full_plane_mask 严格等于 vop2_data->plane_mask_base(RK3566 = 0x3f)」，
+ * 少一个就整体判非法并回退 SoC 默认表（默认把 Smart1 家族给 VP1）。
+ *
+ * plane phy id: CLUSTER0=0 CLUSTER1=1 ESMART0=2 ESMART1=3 SMART0=4 SMART1=5
+ *
+ *   0x15 = Cluster0|Esmart0|Smart0  -> VP1（DSI 所在），主平面 Smart0
+ *   0x2a = Cluster1|Esmart1|Smart1  -> VP0
+ *   合计 0x3f ✔
+ *
+ * 选 Smart0 做 VP1 主平面的依据：U-Boot 点屏时用的就是 VP1 + Smart0
+ * （`VOP VP1 enable Smart0[...] addr[0xee1ef000]`），面板已被验证能吃这一路。
+ */
+&vop {
+        ports {
+                /*
+                 * 2026-10-30 定案：按上游 rk3566pro-evb2-lp4x-v10.dts 的写法，
+                 * 6 个窗口两两不重叠地分给两个 VP，合计必须正好是 0x3f，
+                 * 否则 vop2_plane_mask_check() 失败、驱动走 vop2_plane_mask_assign()
+                 * 的默认分配，VP1 会被塞上 Smart1 家族 0x2a —— 而面板/U-Boot
+                 * 验证过的是 VP1 + Smart0。
+                 *
+                 *   0x15 = Cluster0 | Esmart0 | Smart0  → VP0
+                 *   0x2a = Cluster1 | Esmart1 | Smart1  → VP1
+                 *
+                 * DSI(port@0/endpoint@1) 的 remote-endpoint 指向 vop port@1，
+                 * 所以屏幕跑在 VP1，主平面取 Smart0(4)（与 U-Boot 日志
+                 * `VOP VP1 enable Smart0[...]` 一致）。
+                 */
+                port@0 {
+                        rockchip,plane-mask = <0x2a>;
+                        rockchip,primary-plane = <0x5>;
+                };
+
+                port@1 {
+                        rockchip,plane-mask = <0x15>;
+                        rockchip,primary-plane = <0x4>;
+                };
+        };
+};
+
+&hdmi {
+	status = "disabled";
+};
+
+/* ---------- 触摸 (i2c1 @ 0x40) ---------- */
+
+&i2c1 {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&i2c1_xfer>;
+	clock-frequency = <400000>;
+
+	gsl_touch: touchscreen@40 {
+		/* 🔴 2026-10-30 定案：用原厂同款 gslX6801 驱动。
+		 * 依据：①原厂 DTB 的 compatible 就是 "gslX6801"；
+		 *       ②主线 silead.c 只支持 gsl1680/1688/3670/3675/3692，**不含本芯片**；
+		 *       ③源码树里就有 gslx6801.c + gslx6801.h（含固件表），只是 ophub
+		 *         没开 CONFIG_TOUCHSCREEN_GSLX6801，现已补上编译入口。
+		 * 试过而失败的：
+		 *   - gslX680-pad  → chip_id=0，读内存 0xb0 得 ff ff 0 0（固件区空）
+		 *   - GSL,GSL3673_800X1280 → 内建的是「另一供应商」的 8inch 固件，
+		 *     probe 成功但 IRQ 恒不触发；且它读 irq-gpios/rst-gpios（复数）
+		 * 本驱动读的是单数属性名：touch-gpio / reset-gpio（见 gslx6801.c
+		 * 的 of_get_named_gpio(np, "touch-gpio", 0)）。 */
+		compatible = "gslX6801";
+		reg = <0x40>;
+		status = "okay";
+
+		/* IC 原始坐标系（横屏 1280x800）；竖屏映射由 userspace 旋转处理 */
+		screen_max_x = <1280>;
+		screen_max_y = <800>;
+
+		/* 🔴 极性必须 ACTIVE_HIGH（原厂 `reset-gpio = <&gpio0 14 0>`，flag=0）。
+		 * 依据驱动 gslx680_pad.c：
+		 *   gslX680_init()          -> gpiod_set_value(wake_pin, 1)   // 唤醒
+		 *   gslX680_shutdown_high() -> gpiod_set_value(wake_pin, 1)   // 放行
+		 *   gslX680_shutdown_low()  -> gpiod_set_value(wake_pin, 0)   // 复位
+		 * 逻辑 1 = 芯片工作。写 ACTIVE_LOW 会让"逻辑 1"变成物理低，
+		 * 等于开机就把触摸按在复位态。 */
+		/* 属性名按 gslx6801.c：
+		 *   of_get_named_gpio(np, "touch-gpio", 0)   —— 单数
+		 *   of_get_named_gpio(np, "reset-gpio", 0)   —— 单数
+		 * 极性按原厂 DTB：`touch-gpio = <&gpio0 13 8>`（8 = IRQ_TYPE_LEVEL_LOW）；
+		 *               `reset-gpio = <&gpio0 14 0>`（0 = GPIO_ACTIVE_HIGH）。 */
+		touch-gpio = <&gpio0 RK_PB5 IRQ_TYPE_LEVEL_LOW>;
+		/* 🔴 2026-10-30 实测定案：Android 原厂下这一行**实际不生效**。
+		 *
+		 * 证据（原厂串口日志）：
+		 *   [2.790388] GSLX680 Enter gsl_ts_probe
+		 *   [2.815884] gslx680 reset gpio request failed.
+		 *   [3.601476] check mem read 0xb0 = 5a 5a 5a 5a      ← 固件下载成功
+		 *
+		 * 原因：原厂 DTB 在同一个 i2c1 上还挂了 focaltech@38 和
+		 * focaltech1@40（见 gm800_stock.dts:2873/2883）。focaltech 先
+		 * probe（日志 `not focal IC, unregister driver`），但它已经把
+		 * GPIO0_B6(reset) 申请走了 ⇒ 轮到 gsl 时 request 失败 ⇒
+		 * gsl 完全不做复位 ⇒ IC 保持上电默认态 ⇒ 固件能正常下载。
+		 *
+		 * ⇒ 这里故意**不声明** reset-gpio 来复现原厂真实时序。
+		 *   驱动 gslX680_init() 的返回值被调用方忽略（gslx6801.c:1576），
+		 *   request 失败只会打印一行错误，不会中断 probe。
+		 */
+		/* 2026-10-30：按原厂 focaltech 的实测参数给复位时序（见下）。
+		 * 极性 ACTIVE_HIGH（原厂 `reset-gpio = <&gpio0 14 0>`，flag=0）：
+		 *   逻辑1 = 物理高 = 释放；逻辑0 = 物理低 = 复位。 */
+		reset-gpio = <&gpio0 RK_PB6 GPIO_ACTIVE_HIGH>;
+	};
+
+	/* RTC：原厂 i2c1 @0x51，compatible = "haoyu,hym8563"，
+	 * 中断 GPIO0_A5（原厂 `interrupts = <5 8>`，8 = IRQ_TYPE_LEVEL_LOW）。
+	 * 2026-10-29 全量对照发现我们一直没写这个节点。 */
+	hym8563: rtc@51 {
+		compatible = "haoyu,hym8563";
+		reg = <0x51>;
+		/* 2026-11-18：必须显式声明 pinctrl，把 PA5 设成 input + pull up。
+		 * 否则 U-Boot/早期 regulator 把 PA5 留成 output，gpiochip_lock_as_irq 拒绝。 */
+		pinctrl-names = "default";
+		pinctrl-0 = <&rtc_int>;
+		interrupt-parent = <&gpio0>;
+		interrupts = <RK_PA5 IRQ_TYPE_LEVEL_LOW>;
+		status = "okay";
+	};
+};
+
+/* 🔴 2026-11-18：RTC 的 INT 脚（PA5）需要 GPIO hog 强制 input。
+ *
+ * pinctrl 只设 mux/pull，**不设 GPIO 控制器的 direction 寄存器**。
+ * 早期 vcc3v3_sd（regulator-gpio）probe 时把 PA5 direction 设成 output，
+ * 即使现在 vcc3v3_sd 改成 fixed 不再用 PA5，direction 寄存器仍是 output。
+ * mainline hym8563 probe 直接 `devm_request_threaded_irq`，不先
+ * `gpiod_direction_input`，于是 `gpiochip_lock_as_irq` 检测到 output 拒绝。
+ *
+ * GPIO hog 在 gpiochip probe 阶段就把 PA5 direction 强制设成 input，
+ * 之后 RTC probe 时 gpiochip_lock_as_irq 通过。
+ */
+&gpio0 {
+	rtc_int_hog: rtc-int-hog {
+		gpio-hog;
+		gpios = <RK_PA5 GPIO_ACTIVE_HIGH>;
+		input;
+		line-name = "rtc-int";
+	};
+};
+
+/* 🔴 2026-10-29 触摸被抢引脚：box-demo 的 vccio_sd 是 `regulator-gpio`，
+ * `gpios = <&gpio0 RK_PB6 GPIO_ACTIVE_HIGH>` —— 而 GM800 原厂 DTB 的
+ * `vccio-sd-regulator` **只有 gpios-states / states，没有 gpios 属性**，
+ * 说明这颗板子的 SD 卡 IO 电压根本没有 GPIO 控制脚。
+ *
+ * 后果（实测）：vccio_sd 抢先 request 了 gpio0-14，触摸驱动 probe 时
+ * `devm_gpiod_get("reset")` 返回 -EBUSY，日志 `Failed to get reset GPIO`
+ * / `probe with driver gslX680-pad failed with error -16`。
+ *
+ * 处理：保留 label（sdmmc 的 vqmmc-supply 还指着它，删节点会报 phandle 未定义），
+ * 但改成不需要 GPIO 的 regulator-fixed，把 PB6 还给触摸。
+ * 参考：`/sys/kernel/debug/gpio` 修前 `gpio-14 (vccio_sd) out hi`。 */
+&vccio_sd {
+        /delete-property/ gpios;
+        /delete-property/ gpios-states;
+        /delete-property/ states;
+        compatible = "regulator-fixed";
+        regulator-name = "vccio_sd";
+        regulator-min-microvolt = <3300000>;
+        regulator-max-microvolt = <3300000>;
+        regulator-always-on;
+        regulator-boot-on;
+};
+
+/* 🔴 2026-11-18：vcc3v3_sd 改 fixed，释放 GPIO0_A5 给 RTC HYM8563。
+ *
+ * 问题：box-demo dtsi 的 vcc3v3_sd 是 regulator-gpio，用 GPIO0_A5 做输出
+ * 切换 100mV/3.3V。但 GM800 原厂 RTC HYM8563 的中断脚**也是 GPIO0_A5**
+ * （stock dts: `hym8563@51` 的 `interrupts = <RK_PA5 IRQ_TYPE_LEVEL_LOW>`）。
+ * 6.18 上 vcc3v3_sd 先 probe 把 A5 抢成输出，RTC 后 probe 时
+ * `gpiochip_lock_as_irq` 报 "tried to flag a GPIO set as output for IRQ"，
+ * RTC probe 失败 -EIO，hwclock 不能用。
+ * （6.12 上 probe 顺序相反所以 RTC 赢，但那是运气不是设计。）
+ *
+ * 处理：与 vccio_sd 同法 —— GM800 的 SD 卡 VCC 实际是固定 3.3V，
+ * 原厂 regulator-gpio 在本板上是空写。改成 regulator-fixed 3.3V always-on，
+ * 释放 GPIO0_A5 给 RTC。
+ */
+&vcc3v3_sd {
+        /delete-property/ gpios;
+        /delete-property/ gpios-states;
+        /delete-property/ states;
+        compatible = "regulator-fixed";
+        regulator-name = "vcc3v3_sd";
+        regulator-min-microvolt = <3300000>;
+        regulator-max-microvolt = <3300000>;
+        regulator-always-on;
+        regulator-boot-on;
+};
+
+/* 🔴 2026-11-18：vcc_camera 关掉 always-on / boot-on。
+ *
+ * 现状：vcc-camera-regulator 在 box-demo dtsi 里写了 `regulator-always-on`
+ * + `regulator-boot-on`，导致摄像头 AVDD（2.8V，GPIO0_C5 控制）常开，
+ * 但 hi846 主线 ISP_V21 不支持，传感器永远用不上，AVDD 一直在耗电
+ * （hi846 待机 ~5-10mA @2.8V ≈ 20-30 mW）。
+ *
+ * 处理：删掉 always-on / boot-on。若日后真把 ISP 链路打通，hi846 驱动
+ * probe 时会通过 `avdd-supply = <&vcc_camera>` 自动拉起。
+ */
+&vcc_camera {
+        /delete-property/ regulator-always-on;
+        /delete-property/ regulator-boot-on;
+};
+
+/* 🔴 2026-10-29：原厂 DTB 里 hdmi / spdif / hdmi-sound / spdif-sound **全部是 disabled**。
+ * 我们从 box-demo 继承时把它们开了，实测后果：
+ *   1) spdif 抢走 PDM 的引脚 ⇒
+ *      `pin gpio1-4 already requested by fe440000.pdm; cannot claim for fe460000.spdif`
+ *   2) hdmi-sound / spdif-sound 报 `asoc-simple-card: parse error`，一直 deferred probe
+ * 本机没有 HDMI 输出口，也没有 SPDIF，全部关掉。
+ */
+&hdmi {
+	status = "disabled";
+};
+
+&spdif_8ch {
+	status = "disabled";
+};
+
+&{/hdmi-sound} {
+	status = "disabled";
+};
+
+&{/spdif-sound} {
+	status = "disabled";
+};
+
+/* ---------- 音频：DMIC 麦克风阵列（对照原厂 2026-10-29 补齐） ----------
+ * 原厂拓扑（全部 okay）：
+ *   pdm@fe440000   rockchip,rk3568-pdm，4 组引脚（bank1 A4/B0/B1/B2）
+ *   i2s@fe410000   rk3568-i2s-tdm，digital-loopback + no-dmaengine
+ *   cs4333-codec   compatible = "rockchip,dummy-codec"，mclk = I2S1_MCLKOUT(419)=12.288MHz
+ *                  spk-ctl-gpios = GPIO1_A6（功放使能）
+ *   multi-dais     rockchip,multi-dais = <pdm> <i2s1_8ch>
+ *   pdm-mic-array  simple-audio-card，cpu = multi-dais，codec = cs4333-codec
+ * 驱动均在内核树：sound/soc/rockchip/rockchip_multi_dais.c、sound/soc/codecs/dummy-codec.c
+ */
+&pdm {
+	status = "okay";
+	pinctrl-names = "default";
+	pinctrl-0 = <&pdmm0_clk1 &pdmm0_sdi1 &pdmm0_sdi2 &pdmm0_sdi3>;
+	rockchip,no-dmaengine;
+	rockchip,path-map = <1 2 3 0>;
+};
+
+&i2s1_8ch {
+	status = "okay";
+	rockchip,digital-loopback;
+	rockchip,no-dmaengine;
+	rockchip,clk-trcm = <1>;
+};
+
+/ {
+	cs4333_codec: cs4333-codec {
+		status = "okay";
+		compatible = "rockchip,dummy-codec";
+		#sound-dai-cells = <0>;
+		clocks = <&cru I2S1_MCLKOUT>;
+		clock-names = "mclk";
+		assigned-clocks = <&cru I2S1_MCLKOUT>, <&cru I2S1_MCLK_TX_IOE>;
+		assigned-clock-rates = <12288000>;
+		/* 🔴 2026-11-06：照抄原厂 gm800_stock.dts:4466-4467。
+		 *
+		 * 原厂：assigned-clock-parents = <&cru 0x48> <&cru 0x48>
+		 *       0x48 = I2S1_MCLKOUT_TX（rk3568-cru.h 第 72 项）
+		 *
+		 * 缺这一行实测的后果：aplay 成功、clk_i2s1_8ch_tx=1、mclk=1、
+		 * 功放 gpio 也拉高了，但**喇叭完全没声**。因为 MCLK 走默认父时钟，
+		 * 与 BCLK/LRCK 不同步，CS4333 收不到有效时钟，DAC 不出信号。
+		 * Android 有声正是因为它有这条绑定。
+		 *
+		 * ⚠ 2026-11-21：c1202 内核下若 codec probe 因该时钟 -EBUSY，
+		 * 需在**设备上**用 fdtput -d 删掉这些属性（最小改动），不可全量
+		 * 重编 dts —— 全量重编产出的 DTB 会让内核早期启动挂死。 */
+		assigned-clock-parents = <&cru I2S1_MCLKOUT_TX>,
+					 <&cru I2S1_MCLKOUT_TX>;
+		pinctrl-names = "default";
+		pinctrl-0 = <&i2s1m0_mclk>;
+		spk-ctl-gpios = <&gpio1 RK_PA6 GPIO_ACTIVE_HIGH>;
+	};
+
+	multi_dais: multi-dais {
+		status = "okay";
+		compatible = "rockchip,multi-dais";
+		/* 🔴 2026-11-09 补：6.18 上实测 dmesg 报
+		 *   rockchip-mdais multi-dais: No chan found,
+		 *   should assign 'rockchip,no-dmaengine' in DT
+		 *   → ASoC error (-22) at snd_soc_pcm_component_new()
+		 *   → asoc-simple-card pdm-mic-array 整个 probe 失败 → no soundcards
+		 * pdm / i2s1_8ch 两个子节点本来就有这个属性，multi-dais 自己没有。
+		 * 6.12 的 BSP 版驱动不检查，所以以前没暴露。 */
+		rockchip,no-dmaengine;
+		dais = <&pdm>, <&i2s1_8ch>;
+		capture,channel-mapping = <2 2>;
+		playback,channel-mapping = <0 2>;
+		#sound-dai-cells = <0>;
+	};
+
+	pdm_mic_array: pdm-mic-array {
+		status = "okay";
+		compatible = "simple-audio-card";
+		simple-audio-card,name = "rockchip,pdm-mic-array";
+		simple-audio-card,mclk-fs = <256>;
+		simple-audio-card,dai-link@0 {
+			format = "i2s";
+			cpu {
+				sound-dai = <&multi_dais>;
+			};
+			codec {
+				sound-dai = <&cs4333_codec>;
+			};
+		};
+	};
+};
+
+/* ---------- watchdog / rng：原厂都是 okay，我们一直没开 ----------
+ *   watchdog@fe600000  compatible = "snps,dw-wdt"
+ *   rng@fe388000       compatible = "rockchip,cryptov2-rng"
+ * 两者都是 SoC 内建、无板级依赖，开箱即用。
+ */
+&wdt {
+	status = "okay";
+};
+
+&rng {
+	status = "okay";
+};
+
+/* ---------- 以太网 GMAC1: RMII + RTL8201F ---------- */
+
+/* 🔴🔴 2026-10-29 网口根因（决定性）：gmac1 外部参考时钟频率抄错了。
+ *
+ * box-demo 系列 dtsi 里：
+ *     external-gmac1-clock { clock-frequency = <125000000>; };   ← 125MHz，RGMII 用
+ * 原厂 GM800 DTB 里：
+ *     external-gmac1-clock { clock-frequency = <0x02faf080>; };  ← 50,000,000，RMII 用
+ *
+ * 安卓运行态实测（/sys/kernel/debug/clk/clk_summary）：
+ *     gmac1_clkin        50000000  enabled
+ *     clk_gmac1          50000000  enabled
+ *     clk_gmac1_rx_div2  25000000  enabled
+ * 主线（错误值下）实测：
+ *     clk_gmac1         125000000  ← 整个 RMII 时钟域翻倍
+ *     clk_gmac1_rx_div2  62500000
+ *
+ * 后果链（极其隐蔽）：
+ *   - PHY 自协商走 MDIO，完全不受影响 ⇒ carrier=1、"Link is Up 100Mbps/Full"
+ *   - MAC 的 TX/RX 时钟是错的 ⇒ 发出的帧对端 FCS 全错、收到的也解析不了
+ *     ⇒ /proc/net/dev 里 RX 恒为 0，ping 100% 丢包，主机 ARP 永远 FAILED
+ *   - dmesg 里**没有报错**
+ *
+ * 判据：**carrier=1 但 RX 恒为 0，且 dmesg 无错** ⇒ 查 gmac 参考时钟频率，
+ * 与安卓 `clk_summary` 里的 `clk_gmac1` 逐项对照。
+ */
+&{/external-gmac1-clock} {
+	clock-frequency = <50000000>;
+};
+
+/* 🔴 2026-10-29 关键修正：原厂 DTB 的 ethernet pinctrl-0 有 **6** 组引脚，
+ * 第 6 组是 eth1m0-pins —— rockchip,pins = <3 8 3 0xff>，即 gpio3 PB0 复用成
+ * 功能 3 = RMII 参考时钟（REF_CLK_50M）输入。
+ *
+ * box-demo 那套 dtsi 里根本没有这组，我们一路缺着它。后果极具迷惑性：
+ *   - PHY 自协商走 MDIO（独立引脚）⇒ 完全正常，dmesg 打出
+ *     "Link is Up - 100Mbps/Full"，carrier=1、operstate=up
+ *   - 但 MAC 因为没有 50MHz 参考时钟，收发全废：
+ *       dmesg: cannot get clock clk_mac_ref
+ *       /proc/net/dev: RX 恒为 0（TX 会涨，因为只是进了 DMA 队列）
+ *       ping: 100% packet loss，主机侧 ARP 永远 FAILED
+ * 判据记住：**carrier=1 但 RX 计数恒为 0** ⇒ 查 RMII 参考时钟引脚复用。
+ */
+/* ➜ eth1m0_pins 不需要自定义：mainline `rk3568-pinctrl.dtsi` 里已经有
+ *      eth1 / eth1m0_pins，引脚 <3 RK_PB0 3 &pcfg_pull_none>，
+ *     上游注释为 "eth1_refclko25mm0"，即 25MHz 参考时钟输出脚。
+ *   直接 `&eth1m0_pins` 引用即可。
+ *   教训：抄之前先去 SoC dtsi 搜一遍，别自己重造（重造会跟上游冲突）。
+ */
+
+&gmac1 {
+	phy-mode = "rmii";
+	clock_in_out = "input";
+
+	/* 🔴 2026-10-29 实测：原厂 4.19 DTB 的 ethernet 节点**没有** tx_delay / rx_delay。
+	 * 这两个值是 BSP rk3566-box-demo 那类板子给自家 PHY 标的，GM800 的 RTL8201F
+	 * 不适用。它们会写进 GRF 的 MAC-PHY delay 寄存器，后果极具欺骗性：
+	 *   - PHY 自协商完全正常 ⇒ dmesg 打出 "Link is Up - 100Mbps/Full"
+	 *   - eth0 状态却永远 NO-CARRIER，ARP 全 FAILED，ping 100% 丢包
+	 * 即"链路层通了、数据层全错"。删掉后交给 PHY/硬件默认延时。
+	 */
+	/delete-property/ tx_delay;
+	/delete-property/ rx_delay;
+
+	snps,reset-gpio = <&gpio4 RK_PC2 GPIO_ACTIVE_LOW>;
+	snps,reset-active-low;
+	/* RTL8201F: 复位 20ms，之后 100ms 等待稳定 */
+	snps,reset-delays-us = <0 20000 100000>;
+
+	/* 🔴 2026-10-29 实测：原厂 DTB 的 assigned-clocks 有**三项**，第三项是
+	 * CLK_MAC1_OUT，并用 assigned-clock-rates 把它钉在 25MHz。
+	 * 这是 MAC 送给 RTL8201F 的 RMII 参考时钟。缺了它的后果同样极具欺骗性：
+	 *   - PHY 自协商照常成功 ⇒ carrier=1、operstate=up、"Link is Up 100Mbps/Full"
+	 *   - 但数据面完全死掉 ⇒ /proc/net/dev 里 RX 恒为 0，ping 100% 丢包
+	 * 判据就是 RX 计数永远是 0（TX 会增长）。
+	 */
+	/* ⛔ **已作废**（2026-11-04 实测推翻）：下面这段是当初"删掉
+	 *    assigned-clocks"的理由，保留作史料，不要照着做。
+	 *    真正的配置见本节末尾那三条 assigned-clock-*。
+	 *
+	 * 【原文】这三行是从原厂 4.19 DTB 抄来的，在 4.19 下没问题，但在 6.12 下有害：
+	 *   assigned-clocks         = <&cru SCLK_GMAC1_RX_TX>, <&cru SCLK_GMAC1>, <&cru CLK_MAC1_OUT>;
+	 *   assigned-clock-parents  = <&cru SCLK_GMAC1_RMII_SPEED>, <&gmac1_clkin>;
+	 *   assigned-clock-rates    = <0 0 25000000>;
+	 *
+	 * 实测（/sys/kernel/debug/clk/clk_summary）：
+	 *   clk_gmac1_rmii_speed = 62500000   ← RMII 要 50MHz，这里给了 62.5MHz
+	 * 因为上面把 SCLK_GMAC1_RX_TX 硬挂到内部 RMII_SPEED，而该时钟默认 125MHz/2。
+	 *
+	 * 上游 RMII 板子的写法（arch/arm64/boot/dts/rockchip/rk3562j-core-ddr4-v10.dts）：
+	 *   &gmac0 { phy-mode = "rmii"; clock_in_out = "input"; ... }   ← 完全没有 assigned-clocks
+	 * clock_in_out="input" 时驱动自己会把 RX_TX 挂到外部 clkin（PHY 送来的 50MHz）。
+	 */
+	/* 🔴 2026-11-04 定案：见下方速率注释，三项必须整组恢复。 */
+	assigned-clock-parents = <&cru SCLK_GMAC1_RMII_SPEED>, <&gmac1_clkin>;
+
+	/* 🔴 2026-11-04：**只**把 CLK_MAC1_OUT 钉回 25 MHz，不恢复上面整组。
+	 *
+	 * 它是 MAC 送给 RTL8201F 的参考时钟 —— 证据是 stock DTB 里
+	 * `phy@0 { clocks = <&cru CLK_MAC1_OUT> }`，运行期 clk_summary 也显示
+	 * `clk_mac1_out 1 1 ... Y  phy@0`，即这个时钟的唯一消费者就是 PHY。
+	 *
+	 * 把整组 assigned-clocks 删掉之后，它就退回 SoC 复位默认的 **125 MHz**，
+	 * 正好是 RMII 需要的 25 MHz 的 5 倍。PHY 的晶振脚吃到 5 倍频，
+	 * 内部 PLL 锁不住 ⇒ 不再应答 MDIO：
+	 *     mdio_bus stmmac-1: MDIO device at address 0 is missing.
+	 * 15 秒后再报：
+	 *     __stmmac_open: Cannot attach to PHY (error: -19)
+	 *
+	 * 为什么表现为"间歇"（18 次启动约 9 次失败）：DT 不再钉死这个速率后，
+	 * 它等于**上电/重启前 bootloader 留下的值**。冷启动与热重启能走到不同的
+	 * 初始化路径，于是同一个内核在不同启动轮次里拿到不同速率 ——
+	 * 这与"有时好有时坏"完全吻合，也与"设备端怎么改都改不好"吻合。
+	 *
+	 * 🔴 2026-11-04 实测定案：只恢复速率这一项是**不够的**。
+	 *
+	 * 补回 25 MHz 之后 PHY 确实认出来了（`PHY [stmmac-1:00] driver
+	 * [RTL8201F Fast Ethernet]`、`mdio_bus` 下出现 `stmmac-1:00`），
+	 * 但紧接着卡在下一层：
+	 *     rk_gmac-dwmac: Failed to reset the dma
+	 *     stmmac_hw_setup: DMA engine initialization failed
+	 * 因为 SCLK_GMAC1 的父时钟仍是内部 PLL（125 MHz），外部 50 MHz 的
+	 * `gmac1_clkin` 变成 enable_count=0 / deviceless —— MAC 拿不到 RMII
+	 * 的基准时钟，DMA 软复位必然超时。
+	 *
+	 * 所以三项要整组恢复，与 stock 逐项一致：
+	 *   SCLK_GMAC1_RX_TX <- SCLK_GMAC1_RMII_SPEED
+	 *   SCLK_GMAC1       <- gmac1_clkin（外部 50 MHz）
+	 *   CLK_MAC1_OUT     =  25 MHz（MAC 送给 PHY）
+	 *
+	 * 🔴 当初“RX 恒 0”的真因也不是这三行，而是 pinctrl 缺了 `eth1m0_pins`
+	 *   （RMII 参考时钟输入脚 gpio3 PB0 func3）。那一项已单独补上，
+	 *   与本节互不依赖 —— 当初把两件事归到同一个原因上，才把正确的配置删了。
+	 */
+	assigned-clocks = <&cru SCLK_GMAC1_RX_TX>, <&cru SCLK_GMAC1>, <&cru CLK_MAC1_OUT>;
+	assigned-clock-rates = <0>, <0>, <25000000>;
+
+	pinctrl-names = "default";
+	pinctrl-0 = <&gmac1m0_miim
+		     &gmac1m0_tx_bus2
+		     &gmac1m0_rx_bus2
+		     &gmac1m0_rx_er
+		     &gmac1m0_clkinout
+		     &eth1m0_pins>;
+
+	phy-handle = <&rmii_phy1>;
+	status = "okay";
+};
+
+&mdio1 {
+	rmii_phy1: phy@0 {
+		compatible = "ethernet-phy-ieee802.3-c22";
+		reg = <0x0>;
+		clocks = <&cru CLK_MAC1_OUT>;
+	};
+};
+
+/* ---------- 调试串口 UART2：让 ttyS2 成为真控制台 ----------
+ *
+ * 🔴 这是 2026-10-29 才定位到的关键项：rk3566.dtsi 里 uart2 默认 disabled，
+ *    于是内核里根本没有 ttyS2，`console=ttyFIQ0` 也没有对应的 fiq-debugger
+ *    节点可以绑上去。结果整场启动日志其实全部由 earlycon 在打印——
+ *    earlycon 是**只写**的 bootconsole，收不到任何输入。
+ *    这就解释了 2026-10-29 试过的 4 种输入通道（ttyFIQ0 \r、SysRq
+ *    BREAK+h/b、fiq_debugger 0x01）为什么全部无响应。
+ *
+ *    打开 uart2 后内核会报
+ *      fe660000.serial: ttyS2 at MMIO 0xfe660000 ... is a 16550A
+ *    这才是可以读写的真控制台，initramfs 的 `exec sh -i` 才有 stdin。
+ */
+&uart2 {
+	status = "okay";
+};
+
+/* ---------- WiFi: AIC8800 SDIO @ sdmmc1(fe2c0000) ----------
+ *
+ * 三根线的接法（原厂 vendor.dts 与 box-demo dtsi 逐项对过，一致）：
+ *   WL_REG_ON  = GPIO0_B1  高有效 → 由上面 vcc_wifi 常开稳压器拉高
+ *   CHIP_EN    = GPIO2_B1  低有效 → dtsi 里 sdio_pwrseq 的 reset-gpios
+ *   32k 参考钟 = pmucru CLK_RTC_32K → GPIO2_C6 func1（dtsi 的 wifi_32k pinmux）
+ *
+ * 原厂比 box-demo 多写了两个属性，这里补一个：
+ *   wifi_wl-gpios        —— Rockchip 厂商内核自己加的扩展，mainline 的
+ *                           mmc-pwrseq-simple 不认，已用 vcc_wifi 稳压器等效替代
+ *   post-power-on-delay-ms —— **要补**，见下
+ *
+ * 🔴 post-power-on-delay-ms：内核 mmc-pwrseq-simple 默认只等 1ms 就放开总线，
+ *    AIC8800 内部 LDO + 26M 晶体起振远不止 1ms，会在枚举阶段 CMD52 超时，
+ *    表现为 dmesg 里 "mmc1: Timeout waiting for hardware interrupt"、
+ *    /sys/bus/sdio/devices 空、aic8800 两个模块加载成功但不出 wlan0。
+ *    原厂 vendor.dts 写的就是 200ms，照抄。
+ */
+&sdio_pwrseq {
+	post-power-on-delay-ms = <200>;
+};
+
+/* 🔴 2026-10-29 WiFi 枚举失败：box-demo 的 &sdmmc1 带 `sd-uhs-sdr104`
+ * 和 `max-frequency = <150000000>`，于是在 mainline dwmmc 上跑到 148.5 MHz
+ * 并尝试 UHS 调相，实测：
+ *   dwmmc_rockchip fe2c0000.mmc: All phases bad!
+ *   mmc2: tuning execution failed: -5
+ *   mmc2: error -5 whilst initialising SDIO card
+ *   mmc2: Failed to initialize a non-removable card
+ *
+ * AIC8800 的 SDIO 接口最高 50 MHz，也不支持 SDR104 的 tuning 序列；
+ * 原厂能在 4.19 上跑 sdr104 是 vendor dwmmc 的特化路径，mainline 没有。
+ * 只动这两处：去掉 sdr104、把上限降到 50 MHz。
+ *
+ * 已知且无害的日志（不要去"修"）：
+ *   [BT_RFKILL]: rkgpiod_request failed to request BT,power gpio, err -2
+ * 原因：net/rfkill/rfkill-bt.c:561 的 rkgpiod_request 失败只把 io 置 NULL、
+ * 不返回错误，而 GM800 没有 BT,power 这根线（原厂 DTB 也没写）。
+ */
+&sdmmc1 {
+	/delete-property/ sd-uhs-sdr104;
+	max-frequency = <50000000>;
+};
+
+/* ---------- GPU（Mali-G52 MP2） ----------
+ *
+ * 🔴 2026-10-31 整机审计发现：GPU **完全没驱动**（`fde60000.gpu/driver` 不存在）。
+ *    排查链：
+ *      ① `CONFIG_DRM_PANFROST=m` 有，但 `/lib/modules/` 里**没有 panfrost.ko**
+ *         （initramfs 打包时漏了）→ 编出模块后重测；
+ *      ② `insmod panfrost.ko` 后报：
+ *           panfrost fde60000.gpu: clock rate = 594000000
+ *           panfrost fde60000.gpu: _of_add_opp_table_v2: no supported OPPs
+ *           panfrost fde60000.gpu: devfreq init failed -2
+ *           panfrost fde60000.gpu: Fatal error during GPU init
+ *      ③ 根因：上游 `rk356x.dtsi` 的 `gpu_opp_table`（= opp-table-1）每个 opp 都带
+ *         `opp-supported-hw = <0xfb 0xffff>`，这是 **Rockchip 私有**的硬件档位掩码，
+ *         由 `drivers/soc/rockchip/rockchip_opp_select.c` 里的
+ *         `dev_pm_opp_set_supported_hw()` 填进 `opp_table->supported_hw`。
+ *         而 mainline 的 `panfrost` 驱动**从不调这个 Rockchip 私有函数**，
+ *         于是 `_opp_is_supported()`（drivers/opp/of.c）走这条分支：
+ *             if (!opp_table->supported_hw) {
+ *                 if (of_property_present(np, "opp-supported-hw"))
+ *                     return false;        ← 全部 OPP 被否
+ *             }
+ *         → 一个 OPP 都不剩 → devfreq 拿不到频率 → probe 整体失败。
+ *      ④ 原厂 Android 的 `opp-table2` **不带** `opp-supported-hw`（纯
+ *         `opp-hz` + `opp-microvolt` + `-L0/-L1` 档位），所以安卓 Mali kbase 能用。
+ *
+ * 🔴 2026-10-31 19:00 第二轮实测（更糟）：自己补一张干净的 OPP 表后，
+ *    OPP 解析**过了**，但系统**整个挂死**——串口停在
+ *        [  110.692388] panfrost fde60000.gpu: clock rate = 594000000
+ *    之后**一个字节都没有**（serial_hub seq 冻结，SSH/ping 全不可达，
+ *    fbcon 已起、屏幕有字，但内核总线卡死，`panic=10` 也不会触发）。
+ *    位置在 `panfrost_clk_init()` 打印之后、`panfrost_devfreq_init()` 之内：
+ *    `panfrost_devfreq_init()` 里唯一会碰硬件又没有日志的一步是
+ *        dev_pm_opp_set_opp(dev, opp)  →  clk_set_rate(clk_mali, 600 MHz)
+ *    本机的 `clk_mali = <&scmi_clk 1>`（厂家 `rk356x.dtsi` 第 1317 行），
+ *    也就是**要走 SCMI → TF-A 去改 GPU 频率**。`clk_get_rate()` 只是查询，
+ *    能返回 594 MHz；真正的 `set_rate` 路径在 GM800 的 ATF 上没有任何验证。
+ *    → 先用「**不启用 devfreq**」把 GPU 点亮，DVFS 以后单独立项。
+ *
+ * 当前配置（本轮）：
+ *   - **不给 `&gpu` 挂 `operating-points-v2`**。这样 `panfrost_devfreq_init()` 的
+ *     `devm_pm_opp_of_add_table()` 返回 -ENODEV → 直接 `return 0`，
+ *     既不解析 OPP、也不调 `clk_set_rate`，彻底绕开上面那个挂点。
+ *   - `mali-supply = <&vdd_fixed>`：**必须有**，否则
+ *     `devm_regulator_bulk_get("mali")` 返回 -ENODEV → probe 失败。
+ *     原厂 `gpu@fde60000/mali-supply` 也是 `vdd_fixed`（固定 950 mV，
+ *     `regulator-min-microvolt = 0xe7ef0`），主线同名同值，直接复用。
+ *   - 频率由 ATF/SCMI 给到 594 MHz 固定运行，不调频。
+ *
+ * 下一步（若要 DVFS）：先单独验证 `echo <freq> > /sys/.../devfreq/.../max_freq`
+ * 等价路径，或直接测 SCMI `clk_set_rate` 是否在 GM800 的 ATF 上可用；
+ * 顺序上必须**先让 GPU 出图**、再谈调频。
+ */
+&gpu {
+    /* ✅ 2026-11-04：GPU 的时钟名 / 中断名 / OPP 表**三件事都不再自己改** ——
+     * 改由 ophub 的 `rk356x-gpu-panfrost.dtsi` 统一提供（见下）。
+     *
+     * 该 dtsi 由 `rk356x.dtsi` 末尾的 `#ifdef RK_GPU_MAINLINE` 包含，
+     * 只需构建时 `-DRK_GPU_MAINLINE`（Kconfig `CONFIG_RK_GPU_MAINLINE=y`）。
+     * `debug/build/build_dtb.sh` 已补上这个宏。
+     *
+     * 它做的事，逐条对应此前的三个坑：
+     *   ① clock-names = "gpu", "bus"      ← 原 "clk_mali"/"clk_gpu"，
+     *                                        panfrost 的 devm_clk_get_optional("bus")
+     *                                        取不到 ⇒ CLK_GPU 无人 enable ⇒ AXI 卡死
+     *   ② interrupt-names = "gpu"/"mmu"/"job"  ← 原全大写，platform_get_irq_byname 只认小写
+     *   ③ operating-points-v2 = <&gpu_opp_table_panfrost>
+     *      ← 专用 OPP 表（200–700 MHz），**不带 opp-supported-hw**。
+     *
+     * ✅ 2026-11-04 上机实测：SCMI `clk_set_rate()` 调频**正常，整机未挂**。
+     *   `devfreq/fde60000.gpu` 出 5 档 200/300/400/600/700 MHz，默认
+     *   `simple_ondemand`；`performance` 强制到 700 MHz 无 panic；glmark2 8 秒
+     *   负载下 40 次采样有 36 次在 700 MHz。2026-10-31 那次挂死的真因是当时用
+     *   `/delete-property/ operating-points-v2` 绕开问题的副作用，不是 SCMI 有病。
+     *   已被 2026-11-07 全面排查列为「被推翻的旧结论」，详见
+     *   `docs/当前状态.md` §3.8 与
+     *   `debug/docs/research/GM800_错误知识与旧文档全面排查_20261107.md`。
+     */
+    mali-supply = <&vdd_fixed>;
+    status = "okay";
+};
+
+/* ---------- 关掉本机没有的外设 ---------- */
+
+&sata2 {
+	status = "disabled";
+};
+
+&wireless_wlan {
+	/* AIC8800 由 /etc/modules-load.d 自己加载，不走 rockchip wlan-platdata 的老表 */
+	status = "disabled";
+};
+
+/* ---------- 崩溃取证：ramoops ----------
+ *
+ * 为什么要有：刷完 p8 如果屏幕不亮，串口没接、网也没起来，就没有任何信息。
+ * ramoops 把内核 dmesg 留在物理内存 0x110000 起 960KB 里，**重启不清零**，
+ * 重启进安卓后可直接读 /sys/fs/pstore/console-ramoops-0，看到 Linux 死在哪一行。
+ *
+ * 地址/大小逐字抄原厂 dts（原厂 4.19 也在用同一块），原厂布局里
+ * linux,cma 在 0x10000000、drm-logo 在 0，所以 0x110000~0x200000 是独占空闲区。
+ *
+ * 🔴 pmsg-size 必须写 0：本内核 config 里 CONFIG_PSTORE_PMSG 没开，
+ *    非 0 会让 drivers/pstore/ram.c 的 ramoops_probe() 直接返回 -EINVAL，
+ *    整个 ramoops 探测失败、取证通道完全失效（原厂写 0x50000 是因为它开了）。
+ */
+&{/reserved-memory} {
+	ramoops: ramoops@110000 {
+		compatible = "ramoops";
+		reg = <0x0 0x110000 0x0 0xf0000>;
+		record-size = <0x20000>;	/* 128KB x 4 条 panic/ops 记录 */
+		console-size = <0x80000>;	/* 512KB dmesg 环形缓冲 */
+		ftrace-size = <0x0>;
+		pmsg-size = <0x0>;
+	};
+};
+/* ---------- USB：让 U 盘（整盘 ext4，LABEL=GM800ROOT）在主线里能被枚举 ----------
+ *
+ * 现象（2026-10-29 17:46 实机日志）：`[stage] 块设备扫描` 只有 mmcblk0p*，
+ * 没有 sda；内核日志里 **dwc3 一行都没有**，只看到
+ *   rockchip-usb2phy fe8a0000.usb2-phy: failed to register 480m output clock
+ *   rockchip-usb2phy fe8a0000.usb2-phy: probe with driver rockchip-usb2phy
+ *   failed with error -17
+ * ⇒ u2phy0 起不来 ⇒ u2phy0_otg 不可用 ⇒ usbdrd_dwc3 一直 deferred
+ * ⇒ Type-C/OTG 口没有主机功能 ⇒ U 盘看不见 ⇒ switch_root 无根可切。
+ *
+ * 两处改动：
+ *   1) 给 usb2phy0 一个独立的时钟输出名。SoC dtsi 里 usb2phy0 写的是
+ *      clock-output-names = "usb480m_phy"，而 usb2phy1 没有该属性，
+ *      两者并存时第二个注册会拿 -EEXIST。
+ *   2) dr_mode 由 "otg" 改 "host"。主线不需要 USB gadget（串口 + 网口够用），
+ *      但必须主机化才能挂 U 盘。
+ *
+ * 回退：把 dr_mode 改回 "otg" 重编 dtb 即可，不涉及任何设备写入。
+ */
+/* 🔴🔴 2026-10-29 USB 根因（决定性）：USB2 PHY 的 clock-output-names 必须带编号。
+ *
+ * 驱动 `phy-rockchip-inno-usb2.c`：
+ *     init.name = "clk_usbphy_480m";                        ← 默认（无编号）
+ *     of_property_read_string(node, "clock-output-names", &init.name);  ← DT 可覆盖
+ *
+ * CRU 侧 `clk-rk3568.c`：
+ *     PNAME(mux_usb480m_phy_p) = { "clk_usbphy0_480m", "clk_usbphy1_480m" };
+ *     PNAME(mux_usb480m_p)     = { "xin24m", "usb480m_phy", "clk_rtc_32k" };
+ *
+ * 完整链条应该是：
+ *     usb480m (MUX) ← usb480m_phy (MUX) ← clk_usbphy0_480m / clk_usbphy1_480m (PHY 输出)
+ *
+ * 而原厂 4.19 DTB 写的是 `clock-output-names = "usb480m_phy"` —— 直接占掉了 MUX
+ * 自己的名字，CRU 就找不到 `clk_usbphy0_480m`，MUX parent 为空。
+ *
+ * 实测证据（debugfs clk_summary）：
+ *     clk_usbphy_480m   5  5  0  480000000   consumer=usb@fd8c0000   ← 默认名，能跑
+ *     usb480m_phy       0  0  0          0   deviceless              ← MUX 空转
+ *     usb480m           0  0  0   24000000   deviceless              ← 落地 24MHz
+ * ⇒ dwc3 端口拿不到 480MHz ⇒ PORTSC 的 CCS 恒为 0 ⇒ 插 U 盘零电气事件。
+ *
+ * 修法：两个 PHY 都必须用 CRU 期望的带编号名字。
+ */
+&usb2phy0 {
+	clock-output-names = "clk_usbphy0_480m";
+
+	/* 🔴 关键：BSP 里写的是
+	 *     assigned-clocks = <&cru USB480M>;
+	 *     assigned-clock-parents = <&usb2phy0>;      ← 指向 PHY 输出
+	 * 但 `usb480m` 这个 MUX 的合法父名只有
+	 *     PNAME(mux_usb480m_p) = { "xin24m", "usb480m_phy", "clk_rtc_32k" };
+	 * 里没有 PHY 输出，只有中间 MUX `usb480m_phy`。于是内核报
+	 *     clk: failed to reparent usb480m to clk_usbphy0_480m: -22
+	 * usb480m 停留在默认 parent `xin24m` = 24MHz。
+	 *
+	 * 安卓实测（4.19）：usb480m = 480000000，U 盘正常。
+	 * 主线实测（6.12，错）：usb480m = 24000000，PORTSC CCS 恒为 0。
+	 *
+	 * 正确链条要经过中间 MUX：
+	 *     usb480m(MUX) → usb480m_phy(MUX) → clk_usbphy0_480m(PHY 输出)
+	 * 所以父时钟必须写成 <&cru USB480M_PHY>（= 12），不能写 <&usb2phy0>。
+	 */
+	assigned-clocks = <&cru USB480M>;
+	assigned-clock-parents = <&cru USB480M_PHY>;
+	status = "okay";
+};
+
+&usb2phy1 {
+	clock-output-names = "clk_usbphy1_480m";
+	status = "okay";
+};
+
+/* ADC 按键用通道 0。
+ * 原厂 `saradc@fe720000` 写的是 `vref-supply = <&vcc_1v8>`、`status = "okay"`。
+ * 主线 rk356x.dtsi 的 saradc 默认 disabled 且无 vref。缺 vref 时 adc-keys
+ * 算出的电压没有基准，阈值全部偏移，会把按键认错。
+ */
+&saradc {
+	vref-supply = <&vcc_1v8>;
+	status = "okay";
+};
+
+/* 🔴 关键：rk356x.dtsi 里 `usbdrd30`（DWC3 的父节点）status = "disabled"。
+ * 只开子节点 `usbdrd_dwc3` 是不够的 —— 父节点不通，子节点永远不会 probe，
+ * 表现就是 sysfs 里 /sys/bus/platform/drivers/dwc3/ 只有 bind/unbind，
+ * dmesg 里 dwc3 一行都没有。实测 2026-10-29 18:0x。
+ */
+&usbdrd30 {
+        status = "okay";
+};
+
+/* ⭐ 2026-10-29 深夜：恢复 USB2.0 OTG 口，与安卓真机 DT 完全一致。
+ *
+ * 起因（用户线索）：这颗芯片的 USB2.0 口必须在系统里明确是 host 还是 device，
+ * 而这个"角色"就写在 usb2phy0 的 extcon 状态机里。
+ *
+ * 安卓运行时实测（[实测]，adb shell）：
+ *   /sys/class/usb_role/         → 空（不是主线 role-switch 机制）
+ *   /sys/class/extcon/extcon0    → fe8a0000.usb2-phy  USB=1 USB-HOST=0 SDP=1  (device)
+ *   /sys/class/extcon/extcon1    → fe8b0000.usb2-phy  USB=0 USB-HOST=1         (host)
+ *   /sys/class/udc/fcc00000.dwc3 → gadget 控制器就是这个 OTG 口
+ *
+ * 安卓真机 DT 的 usbdrd/dwc3@fcc00000：
+ *   dr_mode = "otg"; phys = <&u2phy0_otg>; phy-names = "usb2-phy";
+ *   extcon = <&usb2phy0>; maximum-speed = "high-speed";
+ *   snps,dis-u1u2-quirk; snps,dis_u2_susphy_quirk;
+ * ⇒ 安卓是 OTG 口与 host 口同时开着的。
+ *
+ * 先前"关掉 OTG 让蓝口恢复"的假设已被实测否掉（关掉后蓝口仍 CCS=0）；
+ * 但那个实验同时把 usb2phy0 的 extcon 状态机一起弄没了 —— 等于把"角色"的
+ * 源头拆掉。这里按安卓原样恢复。
+ */
+&usbdrd_dwc3 {
+	/* 🔴 2026-11-07 改 host：U 盘在主线里能被枚举的必需要件。
+	 *
+	 * 事实链 [实测 2026-11-07]：
+	 *   ① U 盘插的不是蓝口。自建 U-Boot v2.57 串口原始输出：
+	 *          scanning bus dwc3@fcc00000 for devices... 1 USB Device(s) found
+	 *          scanning usb for storage devices... 1 Storage Device(s) found
+	 *      其余 usb@fd800000/fd840000/fd880000/fd8c0000（EHCI/OHCI）全是 0 设备，
+	 *      usb@fd000000（USB3 蓝口 / xHCI）同样 0 设备。
+	 *   ② 主线 6.12 从 U 盘启动：U-Boot 侧一路正常（Found U-Boot script
+	 *      /boot.scr → booti），内核起来了，但 initramfs 死在
+	 *          Begin: Running /scripts/local-block ... done.
+	 *      无限等根分区 ⇒ 内核侧根本没有 /dev/sda1。
+	 *   ③ 全部历史日志里主线内核 **一行 dwc3 都没有**，能搜到的
+	 *      `dwc3 fcc00000.dwc3: device reset` 全部来自安卓 4.19 的 gadget 日志。
+	 *   ④ 原厂 dr_mode="otg" 靠 usb2phy0 的 ID/VBUS 状态机 + extcon 切角色；
+	 *      主线 phy-rockchip-inno-usb2 不提供等价 extcon，角色就卡在 device。
+	 *
+	 * 这台机在 Linux 下只需要 USB host（串口 + 网口已够，不用 gadget /
+	 * adb over USB），写死 host 比依赖角色状态机可靠。
+	 * 回退：把 dr_mode 改回 "otg" 并恢复下面被注释的 extcon 行。
+	 */
+	dr_mode = "host";
+	/* extcon = <&usb2phy0>;  —— host 模式下不参与角色判定，保留只会误导，故注释 */
+	maximum-speed = "high-speed";
+	snps,dis-u1u2-quirk;
+	snps,dis_u2_susphy_quirk;
+	status = "okay";
+};
+
+/* ==========================================================================
+ * 摄像头：两个 hynix,hi846（前后各一）+ csi2-dphy0
+ * --------------------------------------------------------------------------
+ * 依据：安卓**运行时真机 DT**（`debug/artifacts/evidence/android_live_fdt_20261029.dts`）
+ *   所属总线  i2c@fe5b0000  = 我们的 &i2c2   ✔ 引脚组同为 i2c2m1-xfer
+ *   hi846_1@20  reset-gpios = <&gpio3 29 GPIO_ACTIVE_HIGH>   (gpio@fe760000=gpio3, 29=RK_PD5)
+ *               pwdn-gpios  = <&gpio4 10 GPIO_ACTIVE_HIGH>   (gpio@fe770000=gpio4, 10=RK_PB2)
+ *   hi846@22    同上（同一组 reset/pwdn，并联）
+ *   avdd-supply = <&vcc_camera>   ← box-demo dtsi 里已有 vcc-camera-regulator，
+ *                                   gpio = <&gpio0 21> (GPIO0_C5)，与安卓完全一致
+ *   pinctrl-0   = cif_clk（GPIO4_C0 func1 24MHz 输出）
+ *   data-lanes  = <1 2 3 4>（4 lane）
+ *   连线        hi846_1@20 → csi2-dphy0 / port@2 / endpoint@1
+ *               hi846@22   → csi2-dphy0 / port@0 / endpoint@1
+ *
+ * 驱动形态：`CONFIG_VIDEO_HI846=m` —— **是模块**，必须把 `hi846.ko` 放进 initramfs，
+ * 否则 i2c 上能看到 0x20/0x22 但不会生成 video 节点。
+ * ========================================================================== */
+
+/* box-demo 模板自带的是 gc8034@37 / gc4c33@29 —— 不是这台机的传感器。
+ * 除了关 status，还必须把它们的 `port` 子节点删掉：这两个 port 的 endpoint 通过
+ * remote-endpoint 引用 dphy 侧的 `mipi_in_ucam0` / `mipi_in_ucam1`，而那两个标签
+ * 我们已经在 &csi2_dphy0 里 `/delete-node/` 掉了。dtc 只检查标签是否存在、
+ * **不看 status**，所以哪怕节点 disabled 也会报
+ *   ERROR (phandle_references): Reference to non-existent node or label
+ * ⚠ 另外注意 dtc 的书写顺序：属性必须在子节点/指令之前，写反了会报
+ *   "Properties must precede subnodes"。 */
+&gc8034 {
+	status = "disabled";
+	/delete-node/ port;
+};
+
+&gc4c33 {
+	status = "disabled";
+	/delete-node/ port;
+};
+
+&i2c2 {
+	status = "okay";
+
+	hi846_1: hi846_1@20 {
+		status = "okay";
+		compatible = "hynix,hi846";
+		reg = <0x20>;
+		clocks = <&cru CLK_CIF_OUT>;
+		clock-names = "xvclk";
+		power-domains = <&power RK3568_PD_VI>;
+		/* 🔴 必须是 "default"，不能照抄安卓的 "rockchip,camera_default"。
+		 * 依据 1：主线 hi846.c 里 **完全没有 pinctrl 相关代码**（grep 零命中），
+		 *         不会自己去找任何状态；
+		 * 依据 2：设备核心 drivers/base/pinctrl.c:40 只查 PINCTRL_STATE_DEFAULT
+		 *         （字符串 "default"）。名字对不上 ⇒ 整组 pinctrl 一条都不应用。
+		 * 后果（2026-10-30 实测）：CIF_CLKOUT 引脚根本没人复用，
+		 *   grep 'gpio4-16' /sys/kernel/debug/pinctrl/(各控制器)/pinmux-pins
+		 *   pin 144 (gpio4-16): (MUX UNCLAIMED) (GPIO UNCLAIMED)
+		 *   ⚠ 这行原先写成通配符路径，其中的「星号+斜杠」会提前闭合本注释，
+		 *     dtc 报 `syntax error` —— 写注释时别在 C 注释里放 glob。
+		 * 于是 clk_cif_out 虽然有 24 MHz 但没接到引脚上，传感器拿不到 XVCLK，
+		 * 表现为 I2C 死寂：`i2cdetect -y -r 2` 只有 0x0b/0x0c（VCM 等），
+		 * 而驱动的报错会被误读成"传感器没供电"：
+		 *   hi846 2-0020: i2c read error: -6   (-6 = ENXIO = 无 ACK)
+		 * 上游同 SoC 平板 rk3566-rk817-tablet-rkg11.dts:698 写的正是 "default"。 */
+		pinctrl-names = "default";
+		pinctrl-0 = <&cif_clk>;
+		/* 🔴 极性必须是 ACTIVE_LOW —— 不能照抄安卓 DTS 里的 `0x00`。
+		 * 主线驱动操作的是**逻辑值**：
+		 *   hi846.c:2015  devm_gpiod_get_optional(dev, "reset",    GPIOD_OUT_LOW)
+		 *   hi846.c:2022  devm_gpiod_get_optional(dev, "shutdown", GPIOD_OUT_LOW)
+		 *   power_on()  : 两个都 gpiod_set_value(..., 0)
+		 *   power_off() : 两个都 gpiod_set_value(..., 1)
+		 * 只有在 ACTIVE_LOW 下这套语义才自洽：
+		 *   逻辑 0 → 物理高 = 复位释放 / 关断释放 = 传感器工作
+		 *   逻辑 1 → 物理低 = 复位断言 / 关断断言 = 传感器断电
+		 * 若用 ACTIVE_HIGH（就是我们之前照抄安卓 flags=0x00 的写法），
+		 * power_on 会把两根线都拉到**物理低**，等于让传感器全程待在
+		 * 复位 + 关断状态 —— 症状正是 I2C 永远 -6（ENXIO，无 ACK）。
+		 * 上游参考 imx8mq-librem5.dtsi:1074 同样是
+		 *   reset-gpios = <&gpio1 25 GPIO_ACTIVE_LOW>;
+		 * （安卓那边 flags=0x00 之所以能工作，是因为厂商驱动用的是裸
+		 *   gpio_set_value，不解释 flag 字段 —— 数值不能跨驱动搬运。） */
+		reset-gpios = <&gpio3 RK_PD5 GPIO_ACTIVE_LOW>;
+		/* 属性名必须叫 `shutdown-gpios`（主线只认这个，安卓叫 pwdn-gpios）；
+		 * 极性理由同上，用 ACTIVE_LOW。引脚：gpio4 RK_PB2 = GPIO4_B2。 */
+		shutdown-gpios = <&gpio4 RK_PB2 GPIO_ACTIVE_LOW>;
+		/* ⚠ 主线 hi846.c 的供电名是 vddio/vdda/vddd（drivers/media/i2c/hi846.c:1145），
+		 * 不认安卓那边的 `avdd`。名字对不上时驱动只拿到 dummy regulator，
+		 * 日志就是 `supply vdda not found, using dummy regulator`。
+		 * 这台机只有一路可控的 2.8V（vcc_camera，GPIO0_C5），对应 AVDD；
+		 * vddd(1.2V)/vddio(1.8V) 是硬连常开的，保持 dummy 即可，
+		 * 不要乱指到别的 rail 上（会把不该动的轨拉起来）。 */
+		vdda-supply = <&vcc_camera>;
+		rockchip,camera-module-index = <0>;
+		rockchip,camera-module-facing = "front";
+		rockchip,camera-module-name = "KYT-8648-V1";
+		rockchip,camera-module-lens-name = "YG589";
+
+		port {
+			hi846_1_out: endpoint {
+				remote-endpoint = <&mipi_in_ucam1>;
+				/* 🔴 2026-10-30：必须是 **2 lane**。mainline hi846 的
+				 * supported_modes[0]（640x480）里
+				 * reg_list_4lane.num_of_regs = 0 —— 640x480 根本没有
+				 * 4-lane 寄存器表。写 4 lane 时 hi846_start_stream 挑到
+				 * 空表 → 一个寄存器都不写 → 传感器不出 MIPI → ISP 永远
+				 * 等不到第一帧（表现：dphy 开流 ret 0，但 STREAMON 后
+				 * 5 s 无 buffer）。2 lane 下 640x480 与 1280x720 都有表。
+				 * ⚠ hi846->nr_lanes 取自**本端点**的 data-lanes；
+				 * dphy 的 lane 数取自 dphy 自己 port@0 端点的 data-lanes，
+				 * 两处必须一致。 */
+				data-lanes = <1 2>;
+				/* mainline hi846.c 强制要求：DT 必须列出驱动里
+				 * `hi846_link_freqs[]`（80000000 / 200000000）覆盖到的
+				 * 全部 link frequency，否则 probe 直接 -EINVAL：
+				 *   hi846 2-0020: link-frequency property not found in DT
+				 *   hi846 2-0020: failed to check HW configuration: -22
+				 * 取值照抄上游 imx8mq-librem5.dtsi 的 hi846 节点。 */
+				link-frequencies = /bits/ 64 <80000000 200000000 300000000 720000000>;
+			};
+		};
+	};
+
+	/* ⛔ 这里原本还有第二个 `hi846@22` 节点（照抄安卓 DT）。
+	 * 2026-10-30 实测定案：**这块板只焊了一颗**传感器 ——
+	 * i2c 0x20 有 ACK 并读出 chip id 0x0846，0x22 从头到尾不应答；
+	 * 安卓那边也从来没有 2-0022 绑定过。
+	 * 留着它的代价是致命的，不只是噪声：
+	 *   1) 两个节点共用 `cif_clk` 这组 pinctrl，第二个必然抢不到：
+	 *      could not request pin 144 (gpio4-16) from group cif-clk
+	 *   2) 更严重：v4l2 async notifier 要求 DT 里描述的**所有**传感器子设备
+	 *      都注册成功才会触发 complete。@22 永远注册不了，notifier 就永远
+	 *      等不到，rkisp 也就建不出 media 链路 —— 表现为没有 hi846 的
+	 *      v4l-subdev，日志是 `rkisp-vir0: update sensor failed`。
+	 * 所以直接**删除**，而不是 status = "disabled" —— disabled 节点仍可能
+	 * 被 of_graph 当作 async 端点列进去，只有删干净才保险。 */
+};
+
+/* csi2-dphy0：把 box-demo 的 gc4c33/gc8034 换成 hi846。
+ *
+ * 🔴 2026-10-30 定案：sensor 端点必须挂在 dphy 的 **port@0**。
+ * `drivers/phy/rockchip/phy-rockchip-csi2-dphy.c:956` 里写着：
+ *     "only add fwnode form port 0 to notifier list"
+ *     if (vep.base.port != 0) continue;
+ * 也就是说 dphy 驱动只把 port@0 上的远端设备加进自己的 async notifier。
+ *
+ * 之前照抄原厂 DT 把 hi846 挂在 port@2（安卓 vendor 驱动确实按 lane 组
+ * 编号 port@0/port@2），mainline 驱动直接跳过 —— 后果是一条链式崩塌：
+ *   dphy notifier 空 → rockchip_csi2_dphy_notifier_bound 从不执行
+ *   → hi846 → dphy 的 pad link 不建立
+ *   → dphy 的 get_mbus_config/get_fmt 返回 -ENODEV
+ *   → rkisp 的 rkisp_update_sensor_info() 原样返回 -ENODEV
+ *   → "update sensor failed" → "Failed to register subdev notifier(-19)"
+ *   → "Failed to register platform subdevs:-19"，整个 media 图回滚。
+ *
+ * 原 dtsi 的 `mipi_in_ucam1` 本来就在 port@0（box-demo 用它接 gc8034），
+ * 这里沿用同一个标签位置，只把 remote-endpoint 换成 hi846_1_out。
+ * port@1（csidphy_out → isp0_in）由 dtsi 提供，保持不动。 */
+&csi2_dphy0 {
+	status = "okay";
+
+	ports {
+		#address-cells = <1>;
+		#size-cells = <0>;
+
+		port@0 {
+			reg = <0>;
+			#address-cells = <1>;
+			#size-cells = <0>;
+
+			/delete-node/ endpoint@1;
+
+			mipi_in_ucam1: endpoint@2 {
+				reg = <2>;
+				remote-endpoint = <&hi846_1_out>;
+				/* 必须与传感器端点的 data-lanes 一致（见该处注释） */
+				data-lanes = <1 2>;
+			};
+		};
+	};
+};
+
+/* ==========================================================================
+ * 🔴🔴 蓝口 USB3.0 能枚举的关键：板级 IO 使能脚 IO1–IO6
+ * --------------------------------------------------------------------------
+ * 2026-10-30 实测定案。在此之前 DT/glue/PHY/驱动/消费者拓扑全部与安卓、
+ * 与能正常跑 USB3 的 OECT（同版本 mainline）逐条等价，但 `PORTSC` 恒
+ * `0x0A0002A0`（CCS=0），插盘零电气事件。
+ *
+ * 差异只有一处 —— 安卓 `/sys/kernel/debug/gpio` 实测：
+ *
+ *   gpiochip3 (fe760000 = gpio3):
+ *     gpio-97  (IO1) out hi      gpio-120 (IO4) out hi
+ *     gpio-98  (IO2) out hi      gpio-121 (IO5) out hi
+ *     gpio-99  (IO3) out hi      gpio-122 (IO6) out hi
+ *
+ * 这 6 个脚由安卓的厂商私有 `io-ctl` 节点驱动（`compatible = "IO-ctl"`，
+ * `IO1..IO6 = <&gpio3 1/2/3/24/25/26>`）——**主线没有这个驱动，也从没碰过这些脚**。
+ * 主线实测它们全是输入（悬空）：
+ *   DR_L=0x00000000  DDR_L=0x00000000  DR_H=0x00002000  DDR_H=0x00002000
+ *
+ * 运行时用 devmem 把这 6 个脚按安卓驱成 out hi（注意 Rockchip GPIO 的
+ * DR/DDR 寄存器需要**高 16 位写使能掩码**，否则写入无效）：
+ *   devmem 0xfe760008 32 0xFFFF000E   # DDR_L: pin1,2,3 → 输出
+ *   devmem 0xfe760000 32 0xFFFF000E   # DR_L : pin1,2,3 → 高
+ *   devmem 0xfe76000c 32 0xFFFF0700   # DDR_H: pin24,25,26 → 输出
+ *   devmem 0xfe760004 32 0xFFFF0700   # DR_H : pin24,25,26 → 高
+ * 立刻：
+ *   usb 6-1: New USB device found, idVendor=0781, idProduct=55a3
+ *   Product: SanDisk 3.2Gen1
+ *   sd 0:0:0:0: [sda] 120164352 512-byte logical blocks: (61.5 GB/57.3 GiB)
+ *   speed = 5000   version = 3.20        ← SuperSpeed 5 Gbps
+ *
+ * 固化方式：内核 `CONFIG_GPIO_HOG` 未启用（config 里搜 HOG 零命中），
+ * 所以不能用 `gpio-hog`；改用 `regulator-fixed` + always-on/boot-on
+ * 在 probe 时把脚拉高（与 box-demo 里 vcc5v0_host 同一手法）。
+ *
+ * ⚠ 这 6 个脚的实际板级功能未逐一确认（推测为 USB3 通道/供电使能一类），
+ *   这里只是**照抄安卓的电平**。若要排查哪一个才是 USB 相关，可逐个去掉再测。
+ * ========================================================================== */
+/ {
+	io1_en: io1-en {
+		compatible = "regulator-fixed";
+		regulator-name = "io1_en";
+		gpio = <&gpio3 RK_PA1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	io2_en: io2-en {
+		compatible = "regulator-fixed";
+		regulator-name = "io2_en";
+		gpio = <&gpio3 RK_PA2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	io3_en: io3-en {
+		compatible = "regulator-fixed";
+		regulator-name = "io3_en";
+		gpio = <&gpio3 RK_PA3 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	io4_en: io4-en {
+		compatible = "regulator-fixed";
+		regulator-name = "io4_en";
+		gpio = <&gpio3 RK_PD0 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	io5_en: io5-en {
+		compatible = "regulator-fixed";
+		regulator-name = "io5_en";
+		gpio = <&gpio3 RK_PD1 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+
+	io6_en: io6-en {
+		compatible = "regulator-fixed";
+		regulator-name = "io6_en";
+		gpio = <&gpio3 RK_PD2 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		regulator-always-on;
+		regulator-boot-on;
+	};
+};
+
+/* ==========================================================================
+ * 🔴 摄像头：限制 ISP 的 DMA/IOVA 地址空间（2026-10-30 实验，可随时删除）
+ *
+ * 现象：ISP 已经收到 MIPI（`isp isr:0x2` = ISP2X_FRAME，周期 27 ms），
+ * 但 `MI_MP_WR_Y_OFFS_CNT(0x1410)` 与 `CB_OFFS_CNT(0x1424)` 两次采样恒为 0
+ * —— 内存接口一个字节都没写过；`MI_RIS` 的 bit30 = `ISP3X_MI_BUS_ERR` 被置起。
+ *
+ * 已排除：`MI_WR_CTRL=0x007A2001` 解码正常（MP_ENABLE + INIT_BASE_EN +
+ * INIT_OFFSET_EN）、各基址/尺寸都写进去了、IOMMU 自身健康（`DTE_ADDR` 有效、
+ * `STATUS=0x9` = PAGING_ENABLED|IDLE、`INT_STATUS=0`）、原厂 DTB 的
+ * rkisp/rkisp_mmu 与上游 rk356x.dtsi 逐字段一致。
+ *
+ * 唯一还没试过的可测变量：**IOVA 落点**。实测所有 ISP buffer 的 IOVA 都在
+ * `0xFFE00000~0xFFF00000`，即 32 位空间最高 2 MiB。按
+ * `drivers/iommu/rockchip-iommu.c` 的
+ * `RK_IOVA_DTE_MASK = 0xffc00000` / `RK_IOVA_DTE_SHIFT = 22`
+ * 换算，`0xFFE00000 >> 22 = 1023`，正好是 **1024 项 DTE 表里的最后一项**。
+ * 若 RK356x 的 ISP MMU 在最高 DTE 项上有缺陷，AXI 读就是直接总线错误。
+ *
+ * 做法：用 `dma-ranges` 把该设备的 DMA 地址空间压到 1 GiB。
+ * `of_dma_get_range()` 是**从设备自己的 of_node 开始**向上找 `dma-ranges`
+ * （`drivers/of/address.c`），所以直接写在 `&rkisp` 上就能生效，
+ * **不需要重编内核，只重编 dtb**。
+ *
+ * 格式：`<child-addr(2) parent-addr(2) size(2)>`，共 6 个 cell。
+ *
+ * 判据：`MI_MP_WR_Y_OFFS_CNT(0x1410)` 开始增长（不再恒 0），且 `MI_RIS` bit30
+ * 不再出现，`/proc/rkisp0-vir0` 里 `frame` 计数增长、userspace 能拿到 buffer。
+ * ⛔ **已否证（2026-10-30 实测）**：该节点已删除。
+ *    加了 dma-ranges 之后 IOVA 仍是 0xFFE80000~0xFFF4B000，一个字节没变。
+ *    原因：dma-ranges 只影响 dma-direct 的 phys↔dma 翻译，
+ *    不改 iommu_dma 的 IOVA 分配区间（那条路按 dma_get_mask() 从 32 位顶往下分）。
+ *    现改由 `isp_lowdma.ko` 直接钳制 `dev->dma_mask` 来做同一件事。
+ * ========================================================================== */
+/* ==========================================================================
+ * uart1 (Bluetooth) —— 补 dma-names
+ *
+ * rk356x.dtsi 的 uart1 只写了 `dmas = <&dmac0 2>, <&dmac0 3>;`，**没有 dma-names**。
+ * 8250_dw 是靠 dma-names 里的 "tx"/"rx" 去申请通道的，找不到就直接退回中断模式，
+ * 所以开机日志里一直有这两行：
+ *     of_dma_request_slave_channel: dma-names property of node '/serial@fe650000' missing or empty
+ *     dw-apb-uart fe650000.serial: failed to request DMA, use interrupt mode
+ *
+ * 蓝牙 HCI 在 1500000 baud 下走中断模式功能是好的（2026-11-01 实测扫描/连接都通），
+ * 但 A2DP / HFP 这种连续音频流是每字节一次中断，CPU 占用和丢包风险都会明显上去。
+ * 补上 dma-names，让 8250_dw 走 DMAC0 的通道 2/3（与 dtsi 里的 dmas 一一对应）。
+ * ========================================================================== */
+&uart1 {
+	dma-names = "tx", "rx";
+
+	/* 🔴 2026-11-08：这里原来有一个 serdev 子节点
+	 *     bluetooth { compatible = "aic,aic8800-bt"; ... };
+	 * 是给 6.18（自带 aic8800 下游驱动）用的。**6.12 上必须没有它**：
+	 * 6.12 内核里不存在 "aic,aic8800-bt" 驱动 ⇒ 该 of 子节点让 uart1 变成
+	 * serdev controller（dmesg: `serial serial0: tty port ttyS1 registered`），
+	 * tty 被占用却无驱动接管 ⇒ `/sys/class/tty/` 里只有 ttyS2、`/dev/ttyS1`
+	 * 永不出现 ⇒ btattach 报 `No such device or address`，服务每 5 s 重启一次。
+	 *
+	 * 实测判据（2026-11-08）：/sys/class/tty/ 只有 ttyS2 即为该故障。
+	 *
+	 * 6.12 的正确做法是 **btattach h4**，用例见
+	 *   /etc/systemd/system/btattach-h4.service
+	 *   btattach -B /dev/ttyS1 -S 1500000 -P h4
+	 * 2026-11-01 已实测 hci0 起来、LE 扫描 9~10 个广播。
+	 *
+	 * ⚠ 将来若切到 6.18 且启用 ophub 的 aic8800 BT 驱动，要把它加回来。
+	 */
+};
+
+/* ==========================================================================
+ * rknpu —— 补 interrupt-names
+ *
+ * rk356x.dtsi 的 npu 节点只有 `interrupts = <GIC_SPI 151 ...>`，**没有 interrupt-names**，
+ * 而 rknpu 驱动（drivers/rknpu/rknpu_drv.c:76）的 irq 表第一项名字就是 "npu_irq"：
+ *
+ *     irq = platform_get_irq_byname(pdev, "npu_irq");   ← -ENXIO
+ *     if (irq < 0) irq = platform_get_irq(pdev, 0);      ← 这里兜底成功
+ *
+ * `platform_get_irq_byname()` 内部（drivers/base/platform.c:474）会先打一行
+ *     dev_err_probe(dev, ret, "IRQ %s not found\n", name)
+ * 于是开机日志里出现
+ *     RKNPU fde40000.npu: error -ENXIO: IRQ npu_irq not found
+ * **但驱动随后靠 index 兜住了，NPU 实际是好的** —— 实测 /proc/interrupts 里有
+ *     GICv3 183 Level fde40000.npu        （183 - 32 = SPI 151 ✓）
+ * 且 /sys/kernel/debug/rknpu/{version,freq,load,power,reset} 齐全。
+ *
+ * 所以这条 error 属于「误报级」缺陷：不修也能跑，但每次开机都在骗人去查一个
+ * 不存在的中断问题。补上名字让它走 named 路径，日志就干净了。
+ * ========================================================================== */
+&rknpu {
+	interrupt-names = "npu_irq";
+};
+
+/* ==========================================================================
+ * DDR / DMC 变频（2026-11-05）
+ *
+ * 现象：`rockchip-dmc` 一直 probe 失败，`/sys/class/devfreq` 里没有 dmc：
+ *     rockchip-dmc dmc: _opp_add: OPP not supported by regulators (324000000)
+ *     rockchip-dmc dmc: _opp_add: OPP not supported by regulators (528000000)
+ *     rockchip-dmc dmc: _opp_add: OPP not supported by regulators (780000000)
+ *     rockchip-dmc dmc: Failed to find opp for 780000000 Hz
+ *     rockchip-dmc dmc: probe with driver rockchip-dmc failed with error -34
+ *
+ * 根因（三层，读源码 + 读实机 DT 确认）：
+ *   ① `rk356x.dtsi` 的 `dmc_opp_table` 只有 `opp-1560000000`（RK3568 频点，
+ *      带 `opp-supported-hw`），在 RK3566 上等于**没有可用 OPP**。
+ *   ② 驱动 `rockchip_get_freq_info()` / `rockchip_dmcfreq_adjust_opp_table()`
+ *      （drivers/devfreq/rockchip_dmc.c:1220 / :1297）从 ATF 取到
+ *      324/528/780 MHz，再按「比它高的那一档」的电压 `dev_pm_opp_add()` 补表；
+ *      那档电压经 leakage/pvtm 选档后是 **875 mV**。
+ *   ③ `center-supply = <&vdd_fixed>`（rk3566-box.dtsi:207）是
+ *      `regulator-fixed`，**min == max == 950000**。`_opp_supported_by_regulators()`
+ *      （drivers/opp/core.c）要求稳压器覆盖 OPP 的 [875000, 875000]，做不到
+ *      ⇒ 补进去的 OPP 全部 `available = false`
+ *      ⇒ 780 MHz 找不到 OPP ⇒ `-ERANGE(-34)` ⇒ probe 失败。
+ *
+ * 修法（与 §2.2 GPU 同一套路）：给 `dmc` 单独一张干净 OPP 表，频点取 ATF
+ * 实际支持的三档，**电压逐档写死 950000**（与 `vdd_fixed` 完全一致），
+ * 不带 `opp-supported-hw`、不带 L0/L1 档位。
+ *
+ * ⚠ 两条必须记住：
+ *   - `opp-microvolt` 三个数都写 950000。写别的值会让
+ *     `regulator_set_voltage_triplet()` 在固定稳压器上报错。
+ *     这是「固定供电、只调频率」的合法用法，与 GPU 那份表同理。
+ *   - `auto-freq-en` 仍沿用 vendor dtsi 的 `<0>`（不自动变频）。本轮只求
+ *     probe 通过、`/sys/class/devfreq/dmc` 出现；要真变频再把
+ *     `auto-freq-en` 改 1，并**盯串口**首次上机（DMC 改频走 ATF
+ *     `DRAM_SET_RATE`，与 GPU 的 SCMI set_rate 是两条独立路径，
+ *     GPU 那条 2026-10-31 实测会挂死，DMC 这条尚未验证）。
+ * ========================================================================== */
+/ {
+	gm800_dmc_opp_table: gm800-dmc-opp-table {
+		compatible = "operating-points-v2";
+
+		opp-324000000 {
+			opp-hz = /bits/ 64 <324000000>;
+			opp-microvolt = <950000 950000 950000>;
+		};
+		opp-528000000 {
+			opp-hz = /bits/ 64 <528000000>;
+			opp-microvolt = <950000 950000 950000>;
+		};
+		opp-780000000 {
+			opp-hz = /bits/ 64 <780000000>;
+			opp-microvolt = <950000 950000 950000>;
+		};
+	};
+};
+
+&dmc {
+	center-supply = <&vdd_fixed>;
+	operating-points-v2 = <&gm800_dmc_opp_table>;
+	status = "okay";
+};
+
+/* ============================================================================
+ * NPU：2026-11-18 启用 RK3566 NPU（fde40000.npu）。
+ * RK3566 主线 dtsi 不带 NPU 节点，ophub 飞牛 6.18 发布 dtb 里有完整定义，
+ * 直接照搬（参照 debug/scratch/fnnas-618-kernel/rk3566-rock-3c.dtb）。
+ *
+ * 驱动链（全部现成）：
+ *   - rknpu.ko            飞牛官方闭源（updates/trim/rk_vcodec/rknpu.ko）
+ *   - rockchip_opp_select / rockchip_system_monitor / rockchip_sip / rockchip_pvtm
+ *   - rockchip-otp.c      主线 + 本项目 RK3568 port（drivers/nvmem/rockchip-otp.c）
+ *   - rockchip,rk3568-power-controller  主线已有，含 RK3568_PD_NPU
+ *   - rockchip,rk3568-iommu            主线已有
+ *
+ * ⚠ 内核 .config 必须 CONFIG_ROCKCHIP_SIP=n（不能编 y/m），否则与闭源
+ *    rockchip_sip.ko 重复导出 sip_cpu_logical_map_mpidr。
+ * ⚠ GM800 没独立 vdd_npu，NPU 与 logic 共享 vdd_logic（pwm-regulator）。
+ * ========================================================================== */
+
+/* otp@fe38c000：ophub 6.12 同款，OTP 驱动已 port RK3568 支持 */
+/ {
+        otp: otp@fe38c000 {
+                compatible = "rockchip,rk3568-otp";
+                reg = <0x0 0xfe38c000 0x0 0x4000>;
+                #address-cells = <1>;
+                #size-cells = <1>;
+                clocks = <&cru CLK_OTPC_NS_USR>, <&cru CLK_OTPC_NS_SBPI>,
+                         <&cru PCLK_OTPC_NS>, <&cru PCLK_OTPPHY>;
+                clock-names = "usr", "sbpi", "apb", "phy";
+                resets = <&cru SRST_OTPPHY>;
+                reset-names = "otp_phy";
+
+                /* 只保留 NPU 用的 nvmem cells */
+                npu_leakage: npu-leakage@1c {
+                        reg = <0x1c 0x1>;
+                };
+                core_pvtm: core-pvtm@2a {
+                        reg = <0x2a 0x2>;
+                };
+                mbist_vmin: mbist-vmin@9 {
+                        reg = <0x09 0x1>;
+                        bits = <0 4>;
+                };
+                npu_opp_info: npu-opp-info@42 {
+                        reg = <0x42 0x6>;
+                };
+                specification_serial_number: specification-serial-number@7 {
+                        reg = <0x07 0x1>;
+                        bits = <0 5>;
+                };
+                remark_spec_serial_number: remark-spec-serial-number@56 {
+                        reg = <0x56 0x1>;
+                        bits = <0 5>;
+                };
+        };
+
+        npu_opp_table: npu-opp-table {
+                compatible = "operating-points-v2";
+
+                mbist-vmin = <825000 900000 950000>;
+                nvmem-cells = <&npu_leakage>, <&core_pvtm>, <&mbist_vmin>, <&npu_opp_info>,
+                              <&specification_serial_number>, <&remark_spec_serial_number>;
+                nvmem-cell-names = "leakage", "pvtm", "mbist-vmin", "opp-info",
+                                   "specification_serial_number", "remark_spec_serial_number";
+                rockchip,supported-hw;
+                rockchip,max-volt = <1000000>;
+                rockchip,temp-hysteresis = <5000>;
+                rockchip,low-temp = <0>;
+                rockchip,low-temp-adjust-volt = <
+                        /* MHz    MHz    uV */
+                           0      1000    50000
+                >;
+                rockchip,pvtm-voltage-sel = <
+                        0        84000   0
+                        84001    87000   1
+                        87001    91000   2
+                        91001    100000  3
+                >;
+                rockchip,pvtm-ch = <0 5>;
+                rockchip,init-freq = <900000>;
+
+                /* RK3566 与 RK3568 同 NPU IP，沿用 RK3568 OPP */
+                opp-200000000 {
+                        opp-supported-hw = <0xfb 0xffff>;
+                        opp-hz = /bits/ 64 <200000000>;
+                        opp-microvolt = <850000 850000 1000000>;
+                };
+                opp-300000000 {
+                        opp-supported-hw = <0xfb 0xffff>;
+                        opp-hz = /bits/ 64 <297000000>;
+                        opp-microvolt = <850000 850000 1000000>;
+                };
+                opp-400000000 {
+                        opp-supported-hw = <0xfb 0xffff>;
+                        opp-hz = /bits/ 64 <400000000>;
+                        opp-microvolt = <850000 850000 1000000>;
+                };
+                opp-600000000 {
+                        opp-supported-hw = <0xfb 0xffff>;
+                        opp-hz = /bits/ 64 <600000000>;
+                        opp-microvolt = <850000 850000 1000000>;
+                };
+                opp-700000000 {
+                        opp-supported-hw = <0xfb 0xffff>;
+                        opp-hz = /bits/ 64 <700000000>;
+                        opp-microvolt = <875000 875000 1000000>;
+                        opp-microvolt-L0 = <875000 875000 1000000>;
+                        opp-microvolt-L1 = <850000 850000 1000000>;
+                        opp-microvolt-L2 = <850000 850000 1000000>;
+                        opp-microvolt-L3 = <850000 850000 1000000>;
+                };
+                opp-800000000 {
+                        opp-supported-hw = <0xfb 0xffff>;
+                        opp-hz = /bits/ 64 <800000000>;
+                        opp-microvolt = <925000 925000 1000000>;
+                        opp-microvolt-L0 = <925000 925000 1000000>;
+                        opp-microvolt-L1 = <900000 900000 1000000>;
+                        opp-microvolt-L2 = <875000 875000 1000000>;
+                        opp-microvolt-L3 = <875000 875000 1000000>;
+                };
+                opp-900000000 {
+                        opp-supported-hw = <0xf9 0xffff>;
+                        opp-hz = /bits/ 64 <900000000>;
+                        opp-microvolt = <975000 975000 1000000>;
+                        opp-microvolt-L0 = <975000 975000 1000000>;
+                        opp-microvolt-L1 = <950000 950000 1000000>;
+                        opp-microvolt-L2 = <925000 925000 1000000>;
+                        opp-microvolt-L3 = <900000 900000 1000000>;
+                };
+                opp-1000000000 {
+                        opp-supported-hw = <0xf9 0xffff>;
+                        opp-hz = /bits/ 64 <1000000000>;
+                        opp-microvolt = <1000000 1000000 1000000>;
+                        opp-microvolt-L0 = <1000000 1000000 1000000>;
+                        opp-microvolt-L1 = <975000 975000 1000000>;
+                        opp-microvolt-L2 = <950000 950000 1000000>;
+                        opp-microvolt-L3 = <925000 925000 1000000>;
+                        status = "disabled";
+                };
+        };
+
+        rknpu: npu@fde40000 {
+                compatible = "rockchip,rk3568-rknpu", "rockchip,rknpu";
+                reg = <0x0 0xfde40000 0x0 0x10000>;
+                interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
+                clocks = <&scmi_clk 2>, <&cru CLK_NPU>, <&cru ACLK_NPU>, <&cru HCLK_NPU>;
+                clock-names = "scmi_clk", "clk", "aclk", "hclk";
+                assigned-clocks = <&cru CLK_NPU>;
+                assigned-clock-rates = <600000000>;
+                resets = <&cru SRST_A_NPU>, <&cru SRST_H_NPU>;
+                reset-names = "srst_a", "srst_h";
+                power-domains = <&power RK3568_PD_NPU>;
+                operating-points-v2 = <&npu_opp_table>;
+                iommus = <&rknpu_mmu>;
+                /* GM800 没独立 vdd_npu，NPU 与 logic 共享 vdd_logic */
+                rknpu-supply = <&vdd_logic>;
+                status = "okay";
+        };
+
+        rknpu_mmu: iommu@fde4b000 {
+                compatible = "rockchip,rk3568-iommu", "rockchip,iommu-v2";
+                reg = <0x0 0xfde4b000 0x0 0x40>;
+                interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
+                interrupt-names = "rknpu_mmu";
+                clocks = <&cru ACLK_NPU>, <&cru HCLK_NPU>;
+                clock-names = "aclk", "iface";
+                power-domains = <&power RK3568_PD_NPU>;
+                #iommu-cells = <0>;
+                status = "okay";
+        };
+};
+
+/* power-controller 里补 PD_NPU 子节点（ophub 6.12 同款） */
+&power {
+        power-domain@RK3568_PD_NPU {
+                reg = <RK3568_PD_NPU>;
+                clocks = <&cru ACLK_NPU_PRE>,
+                         <&cru HCLK_NPU_PRE>,
+                         <&cru PCLK_NPU_PRE>;
+                pm_qos = <&qos_npu>;
+                #power-domain-cells = <0>;
+        };
+};
