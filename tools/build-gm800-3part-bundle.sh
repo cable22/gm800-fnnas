@@ -45,7 +45,8 @@ cat > "$RUN/bundle/manifest.txt" <<EOF
 Target total sectors: $TOTAL_SECTORS (125069950976 bytes, 116.5 GiB eMMC)
 P1 BOOT:    LBA 32768..1079295 (511 MiB, ext4, UUID 1a704d6e-ab6d-4d1a-8642-6d94b0eacc49)
 P2 ROOTFS:  LBA 1081344..13664255 (6 GiB, btrfs, UUID 3aa9d59d-ad0a-471b-9c85-d08f3236b7a6)
-P3 primary: LBA 13664256..147881983 (64 GiB, formatted fresh ext4 at flash time, UUID 358b16e4-3667-40e6-b332-5703bdd4adcb)
+P3 primary: LBA 13664256..147881983 (64 GiB, wiped clean/unformatted on fresh flash; --keep-p3 preserves bytes)
+P3 mount:   managed natively by FnNAS (md+LVM -> /vol1 via trim_init.service), never via /etc/fstab or fixed /vol01
 Tail free:  sectors after 147881983 (~46 GiB unallocated, reserved for future Android/dev)
 Loader:     LBA 34..32767 (head16 / U-Boot) NOT included and NOT written by flash script
 Private keys / SSH host keys / head16: excluded

@@ -4,8 +4,16 @@
 # Target eMMC GPT layout (total 244277248 sectors = 125069950976 bytes):
 #   P1 BOOT     LBA 32768..1079295      511 MiB  ext4
 #   P2 ROOTFS   LBA 1081344..13664255   6 GiB    btrfs
-#   P3 primary  LBA 13664256..147881983 64 GiB   ext4 (formatted fresh at flash time)
+#   P3 primary  LBA 13664256..147881983 64 GiB   wiped clean (no pre-made ext4;
+#                                                FnNAS native pool mounts at /vol1)
 #   tail free   after LBA 147881983     ~46 GiB  reserved for future Android/dev
+#
+# P3 / storage model:
+#   - Fresh flash wipes P3 signatures (wipefs + zero first/last 16 MiB) so FnNAS
+#     creates its native pool (md + LVM + ext4/btrfs) in the web UI.
+#   - FnNAS manages pool mounts itself via trim_init.service at /vol1 (from its
+#     PostgreSQL mount table), NOT via /etc/fstab. Never write /vol01 to fstab.
+#   - --keep-p3 (upgrades) never touches P3 bytes or signatures.
 #
 # Loader safety:
 #   - Never writes sectors 34..32767 (the 16 MiB head16 loader / U-Boot area).
@@ -48,7 +56,6 @@ P2_SECTOR=1081344
 P2_SECTORS=12582912
 P3_SECTOR=13664256
 P3_SECTORS=134217728
-PRIMARY_UUID='358b16e4-3667-40e6-b332-5703bdd4adcb'
 
 TMP="$(mktemp -d /tmp/gm800-3part.XXXXXX)"
 trap 'rm -rf "$TMP"' EXIT
@@ -112,9 +119,9 @@ else
   echo "Note: GM800 eMMC (244277248 sectors) not detected on this machine; write mode requires eMMC."
 fi
 if ((KEEP_P3)); then
-  P3_PLAN='KEEP existing P3 data filesystem (no mkfs, --keep-p3)'
+  P3_PLAN='KEEP existing P3 data unchanged (no wipe/mkfs, --keep-p3)'
 else
-  P3_PLAN='format P3 fresh ext4 64GiB at LBA 13664256'
+  P3_PLAN='wipe P3 clean (wipefs + zero first/last 16MiB, unformatted for FnNAS native pool)'
 fi
 echo "Plan: GPT head/tail + P1(511MiB, LBA 32768) + P2(6GiB, LBA 1081344) + $P3_PLAN"
 echo "Preserved: LBA 34..32767 (head16 loader/U-Boot), sectors after P3 (~46GiB unallocated), non-eMMC boot disk"
@@ -164,17 +171,23 @@ P3_NODE="${EMMC}p3"
 [[ "$(cat "/sys/class/block/$(basename "$P3_NODE")/start")" == "$P3_SECTOR" ]] || { echo 'P3 start sector mismatch' >&2; exit 1; }
 [[ "$(cat "/sys/class/block/$(basename "$P3_NODE")/size")" == "$P3_SECTORS" ]] || { echo 'P3 sector count mismatch' >&2; exit 1; }
 if ((KEEP_P3)); then
-  echo 'Keeping existing P3 data (skipped mkfs via --keep-p3).'
-  blkid "$P3_NODE" || echo 'WARNING: P3 has no recognizable filesystem; use without --keep-p3 for first install' >&2
+  echo 'Keeping existing P3 data (skipped wipe via --keep-p3).'
+  blkid "$P3_NODE" || echo 'Note: P3 currently has no blkid signature (unformatted).'
 else
-  echo 'Formatting P3 primary (64 GiB ext4)...'
-  mkfs.ext4 -F -q -U "$PRIMARY_UUID" -L primary "$P3_NODE" </dev/null
+  P3_HOLDERS="$(ls -A "/sys/class/block/$(basename "$P3_NODE")/holders/" 2>/dev/null || true)"
+  [[ -z "$P3_HOLDERS" ]] || { echo "P3 has active holders ($P3_HOLDERS); unmount/stop md/LVM on target eMMC P3 first" >&2; exit 1; }
+  echo 'Wiping P3 signatures clean for native FnNAS storage pool (no pre-made ext4)...'
+  wipefs -a "$P3_NODE" </dev/null || true
+  dd if=/dev/zero of="$P3_NODE" bs=1M count=16 conv=fsync status=none
+  dd if=/dev/zero of="$P3_NODE" bs=1M seek=$(( (P3_SECTORS * 512) / 1048576 - 16 )) count=16 conv=fsync status=none
   sync
+  P3_TYPE="$(blkid -p -s TYPE -o value "$P3_NODE" 2>/dev/null || true)"
+  [[ -z "$P3_TYPE" ]] || { echo "P3 still has signature TYPE=$P3_TYPE after wipe" >&2; exit 1; }
+  echo 'P3 is clean/unformatted. Create storage pool in FnNAS UI; FnNAS mounts native pools at /vol1 (no fstab).'
 fi
 
 echo 'Verifying P1/P2 readback SHA-256 against build-time SHA256SUMS (exact 511MiB / 6GiB)...'
 R1="$(dd if="$EMMC" bs=1M skip=16 count=511 status=none | sha256sum | awk '{print $1}')"
 R2="$(dd if="$EMMC" bs=1M skip=528 count=6144 status=none | sha256sum | awk '{print $1}')"
 [[ "$P1_SHA_EXPECT" == "$R1" && "$P2_SHA_EXPECT" == "$R2" ]] || { echo "readback mismatch: P1 $P1_SHA_EXPECT/$R1 P2 $P2_SHA_EXPECT/$R2" >&2; exit 1; }
-blkid "$P3_NODE"
-echo 'FLASH COMPLETE (P1/P2 verified, P3 formatted, head16 untouched). Device NOT rebooted.'
+echo "FLASH COMPLETE (P1/P2 verified, P3 plan: $P3_PLAN, head16 untouched). Device NOT rebooted."

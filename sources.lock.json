@@ -33,9 +33,11 @@
     },
     "data_p3": {
       "size_mib": 65536,
-      "filesystem": "ext4",
-      "uuid": "358b16e4-3667-40e6-b332-5703bdd4adcb",
-      "label": "primary",
+      "partlabel": "primary",
+      "partuuid": "358b16e4-3667-40e6-b332-5703bdd4adcb",
+      "initial_filesystem": "none (fresh flash wipes signatures clean for native FnNAS pool creation)",
+      "native_mountpoint": "/vol1",
+      "managed_by": "FnNAS trim_main/storage.hdl + trim_init.service (md0 -> LVM -> ext4/btrfs, not /etc/fstab)",
       "layout": "p1-p2-p3-plus-tail-free-for-future-android"
     },
     "public_layout": "p1-boot-p2-rootfs",

@@ -27,7 +27,7 @@
 # · 若卷里已有非 lost+found 内容，apply 会拒绝执行（防止误挂到有数据的卷）。
 set -euo pipefail
 
-MOUNT=${MOUNT:-/vol01}
+MOUNT=${MOUNT:-/vol1}
 FSTAB=${FSTAB:-/etc/fstab}
 
 die()  { echo "ERROR: $*" >&2; exit 1; }
@@ -101,24 +101,29 @@ mode_apply() {
         die "卷里已有 $foreign 个非 lost+found 条目，拒绝自动配置（避免误挂有数据的卷）"
     fi
 
-    info "=== apply: $vol → $MOUNT ==="
-    cp -a "$FSTAB" "$FSTAB.bak-$(date +%Y%m%d-%H%M%S)"
-    mkdir -p "$MOUNT"
-
-    if grep -qF "$uuid" "$FSTAB"; then
-        info "fstab 已有该 UUID，跳过写入"
-    else
-        printf 'UUID=%s  %s  ext4  defaults,noatime,nofail,x-systemd.device-timeout=10  0 2\n' \
-            "$uuid" "$MOUNT" >> "$FSTAB"
-        info "已写入 fstab"
+    # 飞牛原生池由 trim_init 挂到 /vol1，禁止写死 /etc/fstab（旧 /vol01 项会与飞牛建池冲突）
+    MOUNT=/vol1
+    info "=== apply: $vol → $MOUNT（不写 fstab） ==="
+    if grep -qE '[[:space:]]/vol01[[:space:]]' "$FSTAB"; then
+        cp -a "$FSTAB" "$FSTAB.bak-$(date +%Y%m%d-%H%M%S)"
+        sed -i -E '\|[[:space:]]/vol01[[:space:]]|d' "$FSTAB"
+        info "已清理 fstab 旧的 /vol01 固定挂载项"
     fi
-
+    mkdir -p "$MOUNT"
     systemctl daemon-reload
-    if ! findmnt -no TARGET "$vol" >/dev/null 2>&1; then
-        mount "$MOUNT"
-        info "已挂载"
-    else
-        info "已处于挂载状态"
+
+    if ! findmnt -no SOURCE /vol1 >/dev/null 2>&1; then
+        case "$vol" in
+            /dev/mapper/trim_*|/dev/dm-*)
+                systemctl restart trim_init.service || true
+                ;;
+        esac
+    fi
+    if findmnt -no SOURCE /vol1 >/dev/null 2>&1; then
+        info "飞牛原生挂载已就绪: $(findmnt -no SOURCE /vol1) → /vol1"
+    elif ! findmnt -no SOURCE "$MOUNT" >/dev/null 2>&1; then
+        mount "$vol" "$MOUNT"
+        info "已直接挂载到 $MOUNT（未写 fstab）"
     fi
     mode_verify
 }
@@ -128,16 +133,17 @@ mode_verify() {
     vol=$(find_volume)
     info "=== verify ==="
 
-    if findmnt -no TARGET "$vol" 2>/dev/null | grep -qx "$MOUNT"; then
-        info "PASS  挂载点: $MOUNT"
+    if findmnt -no TARGET "$vol" >/dev/null 2>&1; then
+        info "PASS  挂载点: $(findmnt -no TARGET "$vol")"
+        MOUNT=$(findmnt -no TARGET "$vol")
     else
-        info "FAIL  未挂载到 $MOUNT"; rc=1
+        info "FAIL  卷未挂载"; rc=1
     fi
 
-    if grep -qF "$(blkid -s UUID -o value "$vol")" "$FSTAB"; then
-        info "PASS  fstab 有条目"
+    if ! grep -qE '[[:space:]]/vol01[[:space:]]' "$FSTAB"; then
+        info "PASS  fstab 无冲突 /vol01 固定项"
     else
-        info "FAIL  fstab 无条目"; rc=1
+        info "FAIL  fstab 仍有 /vol01 固定项"; rc=1
     fi
 
     if touch "$MOUNT/.gm800-write-test" 2>/dev/null; then

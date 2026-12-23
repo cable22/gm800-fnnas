@@ -198,7 +198,11 @@ mount -t btrfs "${LOOP}p2" "$RUN/p2"
 
 if [[ "$LAYOUT" == "p1-p2-p3" ]]; then
   sed -i "s|UUID=$BASE_ROOT_UUID|UUID=$ROOT_UUID|g; s|UUID=$BASE_BOOT_UUID|UUID=$BOOT_UUID|g" "$RUN/p2/etc/fstab"
+  # FnNAS native storage pools are mounted by trim_init.service at /vol1 from its
+  # own mount table; hardcoding P3 or /vol0N in /etc/fstab breaks pool creation/mount.
+  sed -i -E '\|[[:space:]]/vol[0-9]+[[:space:]]|d; /358b16e4-3667-40e6-b332-5703bdd4adcb/d' "$RUN/p2/etc/fstab"
   grep -q "UUID=$ROOT_UUID" "$RUN/p2/etc/fstab" || die 'fstab root UUID update failed'
+  ! grep -qE '/vol[0-9]+|358b16e4-3667-40e6-b332-5703bdd4adcb' "$RUN/p2/etc/fstab" || die 'stale P3 fstab entry survived'
 fi
 
 if [[ -n "$MODULE_DIR" ]]; then

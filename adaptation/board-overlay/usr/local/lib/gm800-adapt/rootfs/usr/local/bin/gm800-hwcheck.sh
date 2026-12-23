@@ -154,8 +154,13 @@ fi
 echo "--- 11. 存储 ---"
 root=$(findmnt -no SOURCE /)
 pass storage.root "$root"
-vol=$(findmnt -no TARGET,SIZE /vol01 2>/dev/null)
-[[ -n $vol ]] && pass storage.vol01 "$vol" || fail storage.vol01 "未挂载"
+vol=$(findmnt -no TARGET,SIZE /vol1 2>/dev/null || true)
+if [[ -n $vol ]]; then
+    pass storage.pool "$vol (FnNAS 原生 /vol1)"
+else
+    vol=$(findmnt -no TARGET,SIZE /vol01 2>/dev/null || true)
+    [[ -n $vol ]] && pass storage.pool "$vol (兼容 /vol01)" || det storage.pool "P3 存储池未挂载（新建池后由 trim_init 挂到 /vol1；可用 systemctl restart trim_init.service 触发挂载）"
+fi
 ud=$(findmnt -no TARGET /vol00/GM800DATA 2>/dev/null)
 [[ -n $ud ]] && pass storage.usb "$ud" || det storage.usb "U 盘未挂载"
 

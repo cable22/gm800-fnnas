@@ -18,10 +18,10 @@ f46004ee200fc86b0efa28811b5b6e9b748c0f790f76815d5c77b4fcd3c1e471  adaptation/boa
 fd7175f579cfac759aac7df3d3e0b61e3faafae1ad340bfb3e09d62d32793bf7  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/etc/systemd/system/gm800-screen-on.service
 c7f3962c88dcf9519799fbbc8b6ae5425386c971816ea779dccfac9044a4a6d0  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/etc/systemd/system/serial-getty@ttyS2.service.d/autologin.conf
 2355a8eb99022f714501124988341694596ce4ddf69421ba9844ddb574ab0f48  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/etc/systemd/system/trim_trashbind.service.d/10-private-device.conf
-64ea80fa3bbdce5b0d3a8afe09e80ff3e55480aabb4d7eb850538e3ab6a5913d  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-hwcheck.sh
+2827306bee64a5bcff474b1048a63b38ae0e62243774ed81efa838cba7c64e84  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-hwcheck.sh
 221870ef85f8c16c3b7dcdaba5ca8e84eeb602b0113d63a9f701e368384c9f82  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-powerkey.py
 3c0d36c60949bbf1a804fb650eb5ef3208fd5725bff57aa0b480342d1dcd399a  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-screen.sh
-68fa2da164931f03cc507c8a1432f303a437b9636f41ca799f4007cb37a19c27  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-storage1.sh
+9f66fa7098650997bee34388442a1d603c5acab4b2d5861b5aa2b391abd8c1ff  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-storage1.sh
 daf32aeae799ce946f39696413e99e5af016c2fbf0fdd37432bca8d089f7bc33  adaptation/boot/armbianEnv.txt
 0404e0cc6a40f22ffb58e9139c63c7c99dc46f867810b5bb3ac023addec4d1b1  adaptation/boot/boot.gm800.cmd
 20329834bf513e28f1f400a4e967962a6ae00e325de73f2defc2918cf912002e  adaptation/boot/patch-uinitrd.sh

@@ -21,9 +21,14 @@
 
 - P1 `BOOT`：511 MiB ext4，UUID `1a704d6e-ab6d-4d1a-8642-6d94b0eacc49`
 - P2 `ROOTFS`：精确 6 GiB Btrfs，UUID `3aa9d59d-ad0a-471b-9c85-d08f3236b7a6`（`armbianEnv.txt` 与 `fstab` 同步固定）
-- P3 `primary`：固定 64 GiB（LBA `13664256..147881983`），刷入时格式化为全新 ext4（UUID `358b16e4-3667-40e6-b332-5703bdd4adcb`），可在飞牛存储管理初始化或挂载到 `/vol01`
+- P3 `primary`：固定 64 GiB（LBA `13664256..147881983`，GPT PARTUUID `358b16e4-3667-40e6-b332-5703bdd4adcb`）。**全新刷机只把 P3 签名清干净（wipefs + 首尾各清 16 MiB），保持未格式化，绝不预写 ext4 固定 UUID、绝不往 `/etc/fstab` 写 `/vol01` 挂载项**
 - P3 之后约 **46 GiB 保持未分配**，留给后续安卓开发
 - 启动链：包内不含 LBA 34..32767 的 head16/U-Boot，刷机脚本也**绝不写这段 loader 区**（前提是机器已装支持 eMMC `boot.scr` 扫描的 GM800 U-Boot）
+
+> **为什么 P3 不能写进 fstab 挂到 `/vol01`（真机实测根因）**：
+> 飞牛原生存储空间不走 `/etc/fstab`，而是在存储管理建池后生成 `md0 (linux_raid_member)` → LVM `trim_<vg>-0` → ext4/btrfs，登记到 PostgreSQL `trim.mount` 表，由开机服务 `trim_init.service` 挂载到 **`/vol1`**（`id=1` → `/vol%u`）。
+> 如果 P3 预先做成固定 UUID `358b...` 的 ext4 并写 fstab 挂 `/vol01`：飞牛建池时会先卸载它、格成 md+LVM 后却不挂载新 LV，留下失效的 `vol01.mount` 死等旧 UUID `358b...`，导致建盘完成后存储空间不可用。
+> 正确用法：全新刷完后在飞牛「存储管理」里对 P3 创建存储空间；若建完状态未挂载，在 root shell 执行 `systemctl restart trim_init.service`，即会挂到 `/vol1`。旧机器若残留 `/etc/fstab` 中 `358b16e4-... /vol01` 行，先备份删除该行并 `systemctl daemon-reload` 再重启 `trim_init.service`。
 
 刷机方式（推荐在 U 盘系统里执行，支持流式刷包，不在设备硬盘解压 6.5G 镜像）：
 
@@ -62,7 +67,7 @@ bash flash-three-partition.sh --archive fnnas_rockchip_gm800_k6.18.18-three-part
 bash flash-three-partition.sh --archive fnnas_rockchip_gm800_k6.18.18-three-partition.tar.gz --keep-p3 --write
 ```
 
-- `--keep-p3` 跳过对 P3 的 `mkfs.ext4`，**P3（64G，`/vol01`）里的文件原样保留**；只更新 GPT 头尾和 P1/P2 系统分区。
+- `--keep-p3` 跳过对 P3 的 `wipefs`/清零，**P3（64G）里的数据和飞牛存储池（`md0`/LVM）字节原样保留**；只更新 GPT 头尾和 P1/P2 系统分区。P3 原生池开机由 `trim_init.service` 自动挂到 `/vol1`。
 - 注意：P2 根分区会被替换为干净发行版状态（账号、系统设置在 P2 内，会被重置为新包默认；新内核/DTB/模块/boot.scr 随之一起更新）。刷完确认无误再重启。
 
 ## 固定上游
