@@ -28,10 +28,12 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ARCHIVE=""
 EMMC=""
 WRITE=0
+KEEP_P3=0
 
 while (($#)); do
   case "$1" in
     --write) WRITE=1; shift ;;
+    --keep-p3) KEEP_P3=1; shift ;;
     --emmc) EMMC="${2:?}"; shift 2 ;;
     --archive) ARCHIVE="${2:?}"; shift 2 ;;
     -h|--help) sed -n '2,31p' "$0"; exit 0 ;;
@@ -109,7 +111,12 @@ if [[ -n "$EMMC" && -b "$EMMC" ]]; then
 else
   echo "Note: GM800 eMMC (244277248 sectors) not detected on this machine; write mode requires eMMC."
 fi
-echo "Plan: GPT head/tail + P1(511MiB, LBA 32768) + P2(6GiB, LBA 1081344) + fresh P3 ext4(64GiB, LBA 13664256)"
+if ((KEEP_P3)); then
+  P3_PLAN='KEEP existing P3 data filesystem (no mkfs, --keep-p3)'
+else
+  P3_PLAN='format P3 fresh ext4 64GiB at LBA 13664256'
+fi
+echo "Plan: GPT head/tail + P1(511MiB, LBA 32768) + P2(6GiB, LBA 1081344) + $P3_PLAN"
 echo "Preserved: LBA 34..32767 (head16 loader/U-Boot), sectors after P3 (~46GiB unallocated), non-eMMC boot disk"
 
 if ((WRITE == 0)); then
@@ -156,9 +163,14 @@ P3_NODE="${EMMC}p3"
 [[ -b "$P3_NODE" ]] || { echo "missing $P3_NODE after partition reload" >&2; exit 1; }
 [[ "$(cat "/sys/class/block/$(basename "$P3_NODE")/start")" == "$P3_SECTOR" ]] || { echo 'P3 start sector mismatch' >&2; exit 1; }
 [[ "$(cat "/sys/class/block/$(basename "$P3_NODE")/size")" == "$P3_SECTORS" ]] || { echo 'P3 sector count mismatch' >&2; exit 1; }
-echo 'Formatting P3 primary (64 GiB ext4)...'
-mkfs.ext4 -F -q -U "$PRIMARY_UUID" -L primary "$P3_NODE" </dev/null
-sync
+if ((KEEP_P3)); then
+  echo 'Keeping existing P3 data (skipped mkfs via --keep-p3).'
+  blkid "$P3_NODE" || echo 'WARNING: P3 has no recognizable filesystem; use without --keep-p3 for first install' >&2
+else
+  echo 'Formatting P3 primary (64 GiB ext4)...'
+  mkfs.ext4 -F -q -U "$PRIMARY_UUID" -L primary "$P3_NODE" </dev/null
+  sync
+fi
 
 echo 'Verifying P1/P2 readback SHA-256 against build-time SHA256SUMS (exact 511MiB / 6GiB)...'
 R1="$(dd if="$EMMC" bs=1M skip=16 count=511 status=none | sha256sum | awk '{print $1}')"

@@ -47,6 +47,24 @@ bash /path/to/3part/flash-three-partition.sh --write
 
 脚本每次只写约 6.5 GiB 数据（P1+P2），不重写 100+ GiB 全盘；`--write` 会拒绝覆盖正在作为根分区运行的 eMMC（所以当前已经跑在 eMMC 上的系统要刷 eMMC 时，需先重启进 U 盘系统再刷）。刷完做精确 511MiB/6GiB 读回哈希校验，不自动重启，确认后重启即可。
 
+### 系统升级（保留 P3 数据）
+
+**不要直接在飞牛网页里点官方系统升级/OTA**：官方升级会把 `/boot/Image`、`uInitrd` 软链指到官方通用内核并替换模块，GM800 的屏幕、触摸、NPU 等会失效。正确升级路径是走本仓库 GitHub Actions 出新包：
+
+1. 打开 `Actions -> build-candidate -> Run workflow`（`layout` 选 `p1-p2-p3`）。
+   - 如果上游飞牛发布了新底包：在 `track-ophub-release` 工作流确认新版 `release_tag`、`base_asset`、`base_sha256`，填到 `build-candidate` 里即可自动出新版适配包。
+   - 如果只是重新出当前锁定版本的包：`release_tag`、`base_asset`、`base_sha256`、`kernel_commit` 按 `sources.lock.json` 填即可。
+2. 等 GitHub 跑完自动发布 Pre-release，下载 `.tar.gz` 刷机包（含 `.sha256` 可核对）。
+3. 在 GM800 上从 U 盘系统启动，执行升级刷写（加 `--keep-p3`）：
+
+```bash
+bash flash-three-partition.sh --archive fnnas_rockchip_gm800_k6.18.18-three-partition.tar.gz --keep-p3
+bash flash-three-partition.sh --archive fnnas_rockchip_gm800_k6.18.18-three-partition.tar.gz --keep-p3 --write
+```
+
+- `--keep-p3` 跳过对 P3 的 `mkfs.ext4`，**P3（64G，`/vol01`）里的文件原样保留**；只更新 GPT 头尾和 P1/P2 系统分区。
+- 注意：P2 根分区会被替换为干净发行版状态（账号、系统设置在 P2 内，会被重置为新包默认；新内核/DTB/模块/boot.scr 随之一起更新）。刷完确认无误再重启。
+
 ## 固定上游
 
 - 官方飞牛镜像：`ophub/fnnas` 的固定 Release asset
