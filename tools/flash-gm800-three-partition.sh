@@ -144,11 +144,27 @@ dd if="$EMMC" of="$BK/tail33.bin" bs=512 skip=$((TOTAL_SECTORS - 33)) count=33 s
 sync
 echo "GPT backup saved to $BK"
 
+# Re-read partition table without churning existing partition nodes.
+# Prefer in-kernel BLKRRPART (blockdev --rereadpt); avoid partx -u unless needed
+# because partx -u removes/re-adds partitions and changes minors asynchronously.
+reload_partitions() {
+  sync
+  udevadm settle 2>/dev/null || true
+  if blockdev --rereadpt "$EMMC" 2>/dev/null; then
+    udevadm settle 2>/dev/null || true
+    return 0
+  fi
+  if command -v partprobe >/dev/null 2>&1; then
+    partprobe "$EMMC" 2>/dev/null || true
+  elif command -v partx >/dev/null 2>&1; then
+    partx -a "$EMMC" 2>/dev/null || true
+  fi
+  udevadm settle 2>/dev/null || true
+}
+
 dd if="$TMP/gpt-head34.bin" of="$EMMC" bs=512 conv=notrunc,fsync status=none
 dd if="$TMP/gpt-tail33.bin" of="$EMMC" bs=512 seek=$((TOTAL_SECTORS - 33)) conv=notrunc,fsync status=none
-sync
-partprobe "$EMMC" 2>/dev/null || partx -u "$EMMC" 2>/dev/null || blockdev --rereadpt "$EMMC" 2>/dev/null || true
-udevadm settle 2>/dev/null || true
+reload_partitions
 
 echo 'Writing P1 (511 MiB) at byte offset 16 MiB...'
 if [[ -n "$ARCHIVE" ]]; then
@@ -162,11 +178,17 @@ if [[ -n "$ARCHIVE" ]]; then
 else
   dd if="$HERE/p2-rootfs.img" of="$EMMC" bs=1M seek=528 conv=fsync status=none
 fi
-sync
-partprobe "$EMMC" 2>/dev/null || blockdev --rereadpt "$EMMC" 2>/dev/null || true
-udevadm settle 2>/dev/null || true
+reload_partitions
 
 P3_NODE="${EMMC}p3"
+for _ in 1 2 3 4 5 6 7 8 9 10; do
+  if [[ -b "$P3_NODE" ]] && [[ -e "/sys/class/block/$(basename "$P3_NODE")/size" ]]; then
+    break
+  fi
+  command -v partx >/dev/null 2>&1 && partx -a "$EMMC" >/dev/null 2>&1 || true
+  udevadm settle 2>/dev/null || true
+  sleep 1
+done
 [[ -b "$P3_NODE" ]] || { echo "missing $P3_NODE after partition reload" >&2; exit 1; }
 [[ "$(cat "/sys/class/block/$(basename "$P3_NODE")/start")" == "$P3_SECTOR" ]] || { echo 'P3 start sector mismatch' >&2; exit 1; }
 [[ "$(cat "/sys/class/block/$(basename "$P3_NODE")/size")" == "$P3_SECTORS" ]] || { echo 'P3 sector count mismatch' >&2; exit 1; }
