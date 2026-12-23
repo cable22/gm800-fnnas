@@ -63,7 +63,7 @@ jobs:
       - name: Install image tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y btrfs-progs cpp dosfstools dtc e2fsprogs gptfdisk kmod u-boot-tools util-linux
+          sudo apt-get install -y btrfs-progs cpp device-tree-compiler dosfstools e2fsprogs gdisk kmod u-boot-tools util-linux
 
       - name: Verify public adaptation assets
         run: bash tools/verify-public-assets.sh
