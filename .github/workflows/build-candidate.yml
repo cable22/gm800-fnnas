@@ -86,10 +86,11 @@ jobs:
           mkdir -p "$RUNNER_TEMP/gm800-modules"
           tar -xzf "$RUNNER_TEMP/gm800-modules.tar.gz" -C "$RUNNER_TEMP/gm800-modules"
 
-      - name: Build GM800 DTB from fixed kernel source
+      - name: Stage fixed GM800 DTB
         run: |
           mkdir -p dist/dtb
-          bash tools/build-gm800-dtb.sh '${{ inputs.kernel_commit }}' dist/dtb/rk3566-gm800.dtb "$RUNNER_TEMP/dtb-build"
+          cp -f adaptation/boot/rk3566-gm800.dtb dist/dtb/rk3566-gm800.dtb
+          sha256sum dist/dtb/rk3566-gm800.dtb
 
       - name: Build candidate image
         env:

@@ -11,6 +11,7 @@ __pycache__/
 *.log
 *.ko
 *.dtb
+!adaptation/boot/rk3566-gm800.dtb
 loader_head16.img
 head16*.img
 id_rsa
