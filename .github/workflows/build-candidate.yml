@@ -135,6 +135,7 @@ jobs:
 
       - name: Prepare release notes
         if: inputs.publish_release
+        id: notes
         run: |
           cat > dist/RELEASE_NOTES.md <<EOF
           ## GM800 FnNAS candidate (layout: ${{ inputs.layout }})
@@ -142,8 +143,15 @@ jobs:
           - Layout \`${{ inputs.layout }}\`: p1-p2 = pure BOOT(511M)/ROOTFS(6G) .img.gz; p1-p2-p3 = P1 511M + P2 6G + P3 64G + ~46G unallocated tail for future Android, delivered as a partition-level .tar.gz flash bundle.
           - The p1-p2-p3 bundle preserves existing head16/U-Boot (LBA 34..32767) and writes only GPT head/tail, P1 and P2, formatting P3 fresh (~6.5 GiB written, not 100+ GiB).
           - This package excludes private GM800 head16/loader, SSH host keys and personal credentials.
-          - For p1-p2-p3 flashing on GM800: unpack on a root filesystem running from U-Disk (or another disk), run bash flash-three-partition.sh for dry-run, then add --write.
+          - For p1-p2-p3 flashing on GM800 (from U-Disk or another root disk): run bash flash-three-partition.sh for dry-run; add --keep-p3 to keep P3 data on upgrades; add --write to flash.
           EOF
+          {
+            echo "files<<EOF"
+            for f in dist/*.img.gz dist/*.img.gz.sha256 dist/*.tar.gz dist/*.tar.gz.sha256 dist/*.manifest.txt; do
+              [[ -f "$f" ]] && printf '%s\n' "$f"
+            done
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Publish test release
         if: inputs.publish_release
@@ -153,10 +161,5 @@ jobs:
           name: ${{ inputs.release_name }}
           body_path: dist/RELEASE_NOTES.md
           prerelease: true
-          files: |
-            dist/*.img.gz
-            dist/*.img.gz.sha256
-            dist/*.tar.gz
-            dist/*.tar.gz.sha256
-            dist/*.manifest.txt
+          files: ${{ steps.notes.outputs.files }}
           fail_on_unmatched_files: true
