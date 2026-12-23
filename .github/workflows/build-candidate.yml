@@ -72,7 +72,7 @@ jobs:
         run: |
           url="https://github.com/ophub/fnnas/releases/download/${{ inputs.release_tag }}/${{ inputs.base_asset }}"
           curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 900 "$url" --output "$RUNNER_TEMP/${{ inputs.base_asset }}"
-          echo '${{ inputs.base_sha256 }}  $RUNNER_TEMP/${{ inputs.base_asset }}' | sha256sum -c -
+          echo "${{ inputs.base_sha256 }}  $RUNNER_TEMP/${{ inputs.base_asset }}" | sha256sum -c -
 
       - name: Download fixed GM800 module bundle
         if: inputs.module_bundle_url != ''
