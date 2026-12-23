@@ -5,7 +5,8 @@
     "soc": "rk3566",
     "kernel_release": "6.18.18-trim",
     "kernel_series": "6.18",
-    "kernel_commit": null,
+    "kernel_commit": "dbc4e187315b7a0407e879b9281fc8573df9652f",
+    "kernel_commit_status": "candidate-not-real-device-verified",
     "kernel_package": {
       "url": "https://github.com/ophub/fnnas/releases/download/kernel_fnnas/6.18.18-rockchip.tar.gz",
       "sha256": "767656f9754a109eab982f63a3bdd729696769d6e29b5985f8ba2f836a5040f1",
@@ -37,6 +38,6 @@
     "base_repository": "ophub/fnnas",
     "kernel_repository": "ophub/linux-6.18.y",
     "board_source": "fnnas_rockchip_1253",
-    "release_tag": null
+    "release_tag": "fnnas_rockchip_1253"
   }
 }
