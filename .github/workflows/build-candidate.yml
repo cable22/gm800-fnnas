@@ -64,6 +64,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y btrfs-progs cpp device-tree-compiler dosfstools e2fsprogs gdisk kmod u-boot-tools util-linux
+          sudo modprobe btrfs || true
 
       - name: Verify public adaptation assets
         run: bash tools/verify-public-assets.sh
@@ -117,7 +118,7 @@ jobs:
               --workdir "$RUNNER_TEMP/gm800-build"
             )
           fi
-          bash tools/build-gm800-fnnas-image.sh "${args[@]}"
+          sudo bash tools/build-gm800-fnnas-image.sh "${args[@]}"
 
       - name: Upload candidate artifact
         uses: actions/upload-artifact@v4
