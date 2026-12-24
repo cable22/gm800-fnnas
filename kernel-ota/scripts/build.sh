@@ -79,31 +79,31 @@ install_ko "$D" rockchip-rga.ko kernel/drivers/media/platform/rockchip/rga/rockc
 echo "== 5. audio stack =="
 AR="$SRC/audio/rockchip"
 D=$(st a_utils "$AR/rockchip_utils.c")
-build_mod "$D" $'obj-m := snd-soc-rockchip-utils.o\nsnd-soc-rockchip-utils-y := rockchip_utils.o' "$INC -I$AR"
+build_mod "$D" $'obj-m := snd-soc-rockchip-utils.o\nsnd-soc-rockchip-utils-y := rockchip_utils.o' "$INC -I$AR -DCONFIG_SND_SOC_ROCKCHIP_TRCM=1 -DCONFIG_SND_SOC_ROCKCHIP_DLP=1"
 install_ko "$D" snd-soc-rockchip-utils.ko kernel/sound/soc/rockchip/snd-soc-rockchip-utils.ko
 
 D=$(st a_dlp "$AR/rockchip_dlp.c")
-build_mod "$D" $'obj-m := snd-soc-rockchip-dlp.o\nsnd-soc-rockchip-dlp-y := rockchip_dlp.o' "$INC -I$AR"
+build_mod "$D" $'obj-m := snd-soc-rockchip-dlp.o\nsnd-soc-rockchip-dlp-y := rockchip_dlp.o' "$INC -I$AR -DCONFIG_SND_SOC_ROCKCHIP_TRCM=1 -DCONFIG_SND_SOC_ROCKCHIP_DLP=1"
 install_ko "$D" snd-soc-rockchip-dlp.ko kernel/sound/soc/rockchip/snd-soc-rockchip-dlp.ko
 
 D=$(st a_trcm "$AR/rockchip_trcm.c")
-build_mod "$D" $'obj-m := snd-soc-rockchip-trcm.o\nsnd-soc-rockchip-trcm-y := rockchip_trcm.o' "$INC -I$AR"
+build_mod "$D" $'obj-m := snd-soc-rockchip-trcm.o\nsnd-soc-rockchip-trcm-y := rockchip_trcm.o' "$INC -I$AR -DCONFIG_SND_SOC_ROCKCHIP_TRCM=1 -DCONFIG_SND_SOC_ROCKCHIP_DLP=1"
 install_ko "$D" snd-soc-rockchip-trcm.ko kernel/sound/soc/rockchip/snd-soc-rockchip-trcm.ko
 
 D=$(st a_pdm "$AR/rockchip_pdm.c" "$AR/rockchip_pdm.h")
-build_mod "$D" $'obj-m := snd-soc-rockchip-pdm.o\nsnd-soc-rockchip-pdm-y := rockchip_pdm.o' "$INC -I$AR"
+build_mod "$D" $'obj-m := snd-soc-rockchip-pdm.o\nsnd-soc-rockchip-pdm-y := rockchip_pdm.o' "$INC -I$AR -DCONFIG_SND_SOC_ROCKCHIP_TRCM=1 -DCONFIG_SND_SOC_ROCKCHIP_DLP=1"
 install_ko "$D" snd-soc-rockchip-pdm.ko kernel/sound/soc/rockchip/snd-soc-rockchip-pdm.ko
 
 D=$(st a_i2s "$AR/rockchip_i2s_tdm.c" "$AR/rockchip_i2s_tdm.h")
-build_mod "$D" $'obj-m := snd-soc-rockchip-i2s-tdm.o\nsnd-soc-rockchip-i2s-tdm-y := rockchip_i2s_tdm.o' "$INC -I$AR"
+build_mod "$D" $'obj-m := snd-soc-rockchip-i2s-tdm.o\nsnd-soc-rockchip-i2s-tdm-y := rockchip_i2s_tdm.o' "$INC -I$AR -DCONFIG_SND_SOC_ROCKCHIP_TRCM=1 -DCONFIG_SND_SOC_ROCKCHIP_DLP=1"
 install_ko "$D" snd-soc-rockchip-i2s-tdm.ko kernel/sound/soc/rockchip/snd-soc-rockchip-i2s-tdm.ko
 
 D=$(st a_dummy "$SRC/audio/codecs/dummy-codec.c")
-build_mod "$D" $'obj-m := snd-soc-dummy-codec.o\nsnd-soc-dummy-codec-y := dummy-codec.o' "$INC"
+build_mod "$D" $'obj-m := snd-soc-dummy-codec.o\nsnd-soc-dummy-codec-y := dummy-codec.o' "$INC -DCONFIG_SND_SOC_ROCKCHIP_TRCM=1"
 install_ko "$D" snd-soc-dummy-codec.ko kernel/sound/soc/codecs/snd-soc-dummy-codec.ko
 
 D=$(st a_multi "$AR/rockchip_multi_dais.c" "$AR/rockchip_multi_dais_pcm.c" "$AR/rockchip_multi_dais.h")
-build_mod "$D" $'obj-m := snd-soc-rockchip-multi-dais.o\nsnd-soc-rockchip-multi-dais-y := rockchip_multi_dais.o rockchip_multi_dais_pcm.o' "$INC -I$AR"
+build_mod "$D" $'obj-m := snd-soc-rockchip-multi-dais.o\nsnd-soc-rockchip-multi-dais-y := rockchip_multi_dais.o rockchip_multi_dais_pcm.o' "$INC -I$AR -DCONFIG_SND_SOC_ROCKCHIP_TRCM=1 -DCONFIG_SND_SOC_ROCKCHIP_DLP=1"
 install_ko "$D" snd-soc-rockchip-multi-dais.ko kernel/sound/soc/rockchip/snd-soc-rockchip-multi-dais.ko
 
 echo "== 6. dmc =="
@@ -143,12 +143,13 @@ D=$(st panfrost "$SRC"/panfrost/*.c "$SRC"/panfrost/*.h)
 rm -f "$D"/*.mod.c
 sed -e 's/^obj-\$(CONFIG_DRM_PANFROST)/obj-m/' "$SRC/panfrost/Makefile" > "$D/Makefile"
 make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" \
-    KCFLAGS="$INC CONFIG_DRM_PANFROST_MODULE=1 -Wno-error" modules
+    KCFLAGS="$INC -DCONFIG_DRM_PANFROST_MODULE=1 -DCONFIG_DRM_PANFROST=1 -Wno-error" modules
 install_ko "$D" panfrost.ko kernel/drivers/gpu/drm/panfrost/panfrost.ko
 
 python3 scripts/verify_modules.py --modules-root "$OUT/rootfs" --headers "$HDR" \
     --reference-ko "$REF_KO" --vmlinuz-sha256 "$VMLINUX_SHA" \
-    --out-json "$OUT/manifest.json"
+    --out-json "$OUT/manifest.json" \
+    --official-modules-root "$WORK/root/lib/modules/$KREL" --official-modules-root "$WORK/root/usr/lib/modules_trim/$KREL"
 cp "$OUT/manifest.json" "$OUT/rootfs/manifest.json"
 tar -czf "$OUT/gm800-ota-modules-$KREL.tar.gz" -C "$OUT/rootfs" usr manifest.json
 sha256sum "$OUT/gm800-ota-modules-$KREL.tar.gz" | tee "$OUT/gm800-ota-modules-$KREL.tar.gz.sha256"

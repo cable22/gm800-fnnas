@@ -17,6 +17,7 @@ ap.add_argument('--headers', required=True)
 ap.add_argument('--reference-ko', required=True, help='An official .ko from linux-image deb for expected vermagic')
 ap.add_argument('--vmlinuz-sha256', default='')
 ap.add_argument('--out-json', required=True)
+ap.add_argument('--official-modules-root', action='append', default=[], help='Unpacked official deb module dirs (extra known exported symbols)')
 args = ap.parse_args()
 
 kroot = Path(args.modules_root)
@@ -39,6 +40,21 @@ for ko in ko_files:
         if len(f) >= 3 and f[1] in ('T', 'R', 'D', 'B', 't', 'W'):
             exports[f[2]] = str(ko.relative_to(kroot))
 
+official_exports = {}
+for odir in args.official_modules_root:
+    od = Path(odir)
+    if not od.is_dir():
+        continue
+    for oko in od.rglob('*.ko'):
+        try:
+            nm_out = subprocess.check_output(['nm', '--defined-only', str(oko)], text=True, stderr=subprocess.DEVNULL)
+        except subprocess.CalledProcessError:
+            continue
+        for line in nm_out.splitlines():
+            f = line.split()
+            if len(f) >= 3 and f[1] in ('T', 'R', 'D', 'B', 'W'):
+                official_exports[f[2]] = f'official:{oko.name}'
+
 results = []
 all_missing = {}
 for ko in ko_files:
@@ -57,6 +73,9 @@ for ko in ko_files:
                 continue
             if name in exports and exports[name] != str(ko.relative_to(kroot)):
                 cross_mod.add(f'{name}<-{exports[name]}')
+                continue
+            if name in official_exports:
+                cross_mod.add(f'{name}<-{official_exports[name]}')
                 continue
             missing.append(name)
     rel = str(ko.relative_to(kroot))
