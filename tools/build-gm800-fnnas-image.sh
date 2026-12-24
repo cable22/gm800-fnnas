@@ -432,6 +432,14 @@ AICSVC_EOF
   if [[ -f "$SSH_UNIT" ]]; then
     ln -sfn /usr/lib/systemd/system/ssh.service "$WANTSDIR/ssh.service"
   fi
+
+  # Vendor unit quirks verified on real cold boot:
+  # - nmbd uses Type=notify but ExecStart has -D (daemonizes); sd_notify from child PID is
+  #   ignored by systemd and unit times out after 90s. Use Type=forking with PIDFile.
+  # - docker ExecStop runs docker stop with empty args when no containers exist -> failed.
+  mkdir -p "$RUN/p2/etc/systemd/system/nmbd.service.d" "$RUN/p2/etc/systemd/system/docker.service.d"
+  printf '[Service]\nType=forking\nPIDFile=/run/samba/nmbd.pid\n' > "$RUN/p2/etc/systemd/system/nmbd.service.d/gm800-type.conf"
+  printf '[Service]\nExecStop=\nExecStop=/bin/sh -c "/usr/bin/docker ps -aq | xargs -r /usr/bin/docker stop --time 3 || true"\n' > "$RUN/p2/etc/systemd/system/docker.service.d/gm800-execstop.conf"
 fi
 
 # Remove machine-specific identity and private authorization material.
