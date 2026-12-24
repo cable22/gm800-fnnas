@@ -107,10 +107,13 @@ build_mod "$D" $'obj-m := snd-soc-rockchip-multi-dais.o\nsnd-soc-rockchip-multi-
 install_ko "$D" snd-soc-rockchip-multi-dais.ko kernel/sound/soc/rockchip/snd-soc-rockchip-multi-dais.ko
 
 echo "== 6. dmc =="
-D=$(st dmc "$SRC"/vendor-rebuild/src/dmc/*.[ch])
-mkdir -p "$WORK/dmc-root/drivers/devfreq" "$WORK/dmc-root/drivers/opp"
-cp "$SRC/vendor-rebuild/inc/internal/governor.h" "$WORK/dmc-root/drivers/devfreq/" || true
-cp "$SRC/vendor-rebuild/inc/internal/opp.h" "$WORK/dmc-root/drivers/opp/" || true
+mkdir -p "$WORK/dmc-root/drivers/devfreq" "$WORK/dmc-root/drivers/opp" "$WORK/dmc-root/drivers/clk/rockchip" "$WORK/dmc-root/drivers/gpu/drm/rockchip"
+cp "$SRC"/vendor-rebuild/src/dmc/*.[ch] "$WORK/dmc-root/drivers/devfreq/"
+cp "$SRC/vendor-rebuild/inc/internal/governor.h" "$SRC/vendor-rebuild/inc/internal/rockchip_dmc_timing.h" "$WORK/dmc-root/drivers/devfreq/"
+cp "$SRC/vendor-rebuild/inc/internal/opp/opp.h" "$WORK/dmc-root/drivers/opp/opp.h"
+cp "$SRC/vendor-rebuild/inc/internal/clk/clk.h" "$WORK/dmc-root/drivers/clk/rockchip/clk.h"
+cp "$SRC/vendor-rebuild/inc/internal/gpu/drm/rockchip/rockchip_drm_drv.h" "$WORK/dmc-root/drivers/gpu/drm/rockchip/rockchip_drm_drv.h"
+D="$WORK/dmc-root/drivers/devfreq"
 printf "0x00000000\trockchip_init_opp_table\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\trockchip_opp_dvfs_lock\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\trockchip_opp_dvfs_unlock\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\tsip_smc_dram\trockchip_sip\tEXPORT_SYMBOL_GPL\t\n0x00000000\tsip_smc_request_share_mem\trockchip_sip\tEXPORT_SYMBOL_GPL\t\n" > "$WORK/opp.symvers"
 DMC_KCF="$INC -I$WORK/dmc-root/inc -include $SRC/vendor-rebuild/inc/soc/rockchip/rockchip_sip.h -DMODULE -DCONFIG_ARM_ROCKCHIP_DMC_DEVFREQ_MODULE=1 -DCONFIG_ROCKCHIP_SIP=1"
 printf 'obj-m := rockchip_dmc_bsp.o rockchip_dmc_common.o\n' > "$D/Makefile"
