@@ -128,7 +128,7 @@ cp -a "$SRC/vendor-rebuild/src/rknpu/include" "$D/include"
 # keep original rknpu Makefile rules, only switch to obj-m and force key objs (per rebuild_all.sh)
 cp "$SRC/vendor-rebuild/src/rknpu/Makefile" "$D/Makefile"
 sed -i -e 's|^obj-$(CONFIG_ROCKCHIP_RKNPU)|obj-m|' -e 's|-Werror|-Werror -Wno-error|' "$D/Makefile"
-sed -i -E 's|^rknpu-$(CONFIG_ROCKCHIP_RKNPU_(SRAM|FENCE|DRM_GEM)) \+=|rknpu-y +=|' "$D/Makefile"
+sed -i -E 's#^rknpu-\$\(CONFIG_ROCKCHIP_RKNPU_(SRAM|FENCE|DRM_GEM)\) \+#rknpu-y +#' "$D/Makefile"
 printf "0x00000000\trockchip_monitor_check_rate_volt\trockchip_system_monitor\tEXPORT_SYMBOL\t\n0x00000000\trockchip_monitor_dev_high_temp_adjust\trockchip_system_monitor\tEXPORT_SYMBOL\t\n0x00000000\trockchip_monitor_dev_low_temp_adjust\trockchip_system_monitor\tEXPORT_SYMBOL\t\n0x00000000\trockchip_system_monitor_register\trockchip_system_monitor\tEXPORT_SYMBOL\t\n0x00000000\trockchip_system_monitor_unregister\trockchip_system_monitor\tEXPORT_SYMBOL\t\n" > "$D/monitor.symvers"
 make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" clean >/dev/null 2>&1 || true
 make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" \
