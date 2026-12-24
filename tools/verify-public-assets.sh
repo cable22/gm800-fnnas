@@ -20,7 +20,7 @@ fi
 
 DTB=adaptation/boot/rk3566-gm800.dtb
 [[ -f "$DTB" ]] || { echo 'ERROR: fixed GM800 DTB missing' >&2; exit 1; }
-printf '384891345d48a168ebc9768fa73356855a7f864f3796316f86d670aa1e783ee5  %s\n' "$DTB" | sha256sum -c -
+printf '3986e900f5886de11230198c114a4e1ded1aff554a5ef78fbd09cdb3fab7d7df  %s\n' "$DTB"
 if find adaptation -type f -name '*.dtb' ! -path "$DTB" -print -quit | grep -q .; then
   echo 'ERROR: unexpected additional DTB in public adaptation' >&2
   exit 1

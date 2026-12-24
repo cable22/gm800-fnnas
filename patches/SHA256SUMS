@@ -1,6 +1,6 @@
 4d023ed1b863aed0ec9a7aba2d87d2c59f517931c71070733468ba5f8b3d6e24  adaptation/board-overlay/etc/kernel/postinst.d/zzz-gm800-board
 584e19c4e2edca7a995654b04aeff2a4686468bc281a547ef7d3fcbe825593ba  adaptation/board-overlay/etc/ophub-release.gm800
-8261f67bb194bbbc703bcce2e8017d58a6e4a58e50f8e2056b2ab317d3f5e169  adaptation/board-overlay/usr/local/bin/gm800-apply-adaptation.sh
+1ab8b0d9d402e36637995d015506527d7370b5e040fced048a5f1a4d10cd6a19  adaptation/board-overlay/usr/local/bin/gm800-apply-adaptation.sh
 584e19c4e2edca7a995654b04aeff2a4686468bc281a547ef7d3fcbe825593ba  adaptation/board-overlay/usr/local/lib/gm800-adapt/ophub-release.gm800
 97cacf259d719940c4587aeea6216c13913ded45283bf8a5a254e91f1176e275  adaptation/board-overlay/usr/local/lib/gm800-adapt/patch/patch_uinitrd_skip_btrfs_scan.sh
 d6b77aef167962e8ed82de43a623c417b51ae7ea69196085866c6b07af47eff2  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/etc/fstab.gm800-storage1
@@ -18,7 +18,7 @@ f46004ee200fc86b0efa28811b5b6e9b748c0f790f76815d5c77b4fcd3c1e471  adaptation/boa
 fd7175f579cfac759aac7df3d3e0b61e3faafae1ad340bfb3e09d62d32793bf7  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/etc/systemd/system/gm800-screen-on.service
 c7f3962c88dcf9519799fbbc8b6ae5425386c971816ea779dccfac9044a4a6d0  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/etc/systemd/system/serial-getty@ttyS2.service.d/autologin.conf
 2355a8eb99022f714501124988341694596ce4ddf69421ba9844ddb574ab0f48  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/etc/systemd/system/trim_trashbind.service.d/10-private-device.conf
-2827306bee64a5bcff474b1048a63b38ae0e62243774ed81efa838cba7c64e84  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-hwcheck.sh
+444110e2fc6fffd4394567843ed730450f18cad90d638726c69bca9c7d6a51c5  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-hwcheck.sh
 221870ef85f8c16c3b7dcdaba5ca8e84eeb602b0113d63a9f701e368384c9f82  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-powerkey.py
 3c0d36c60949bbf1a804fb650eb5ef3208fd5725bff57aa0b480342d1dcd399a  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-screen.sh
 9f66fa7098650997bee34388442a1d603c5acab4b2d5861b5aa2b391abd8c1ff  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-storage1.sh

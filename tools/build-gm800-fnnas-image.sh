@@ -8,6 +8,7 @@ MODULE_DIR=""
 DTB=""
 KERNEL_COMMIT=""
 KERNEL_RELEASE="6.18.18-trim"
+OFFICIAL_DEB_DIR=""
 LAYOUT="p1-p2"
 OUTDIR="$REPO/dist/firmware"
 WORKDIR="$REPO/work/build"
@@ -32,6 +33,7 @@ while (($#)); do
     --dtb) DTB="${2:?}"; shift 2 ;;
     --kernel-commit) KERNEL_COMMIT="${2:?}"; shift 2 ;;
     --kernel-release) KERNEL_RELEASE="${2:?}"; shift 2 ;;
+    --official-deb-dir) OFFICIAL_DEB_DIR="${2:?}"; shift 2 ;;
     --layout) LAYOUT="${2:?}"; shift 2 ;;
     --outdir) OUTDIR="${2:?}"; shift 2 ;;
     --workdir) WORKDIR="${2:?}"; shift 2 ;;
@@ -214,15 +216,59 @@ fi
 log "Overlay GM800 boot files"
 mkdir -p "$RUN/p1/dtb/rockchip"
 cp -f "$DTB" "$RUN/p1/dtb/rockchip/rk3566-gm800.dtb"
-cp -f "$REPO/adaptation/boot/boot.gm800.cmd" "$RUN/p1/boot.gm800.cmd"
 
-ENV="$RUN/p1/armbianEnv.txt"
-if [[ -f "$ENV" ]]; then
-  sed -i 's|^fdtfile=.*|fdtfile=rockchip/rk3566-gm800.dtb|' "$ENV"
-  sed -i "s|^rootdev=.*|rootdev=UUID=$ROOT_UUID|" "$ENV"
-  grep -q '^rootdev=' "$ENV" || echo "rootdev=UUID=$ROOT_UUID" >> "$ENV"
+if [[ -n "$OFFICIAL_DEB_DIR" ]]; then
+  # 官方内核 deb + extlinux.conf 模式（与 GM800 真机已验证方案一致）：
+  # 1) 把官方 linux-image deb 的 vmlinuz 放入 P1；
+  # 2) uInitrd-$KERNEL_RELEASE 复用母本 P1 的 uInitrd 并打跳过 btrfs 全局扫描补丁；
+  # 3) 写 P1 /extlinux/extlinux.conf（U-Boot sysboot 原生读取，fdt 固定 GM800 DTB）；
+  # 4) boot.scr 改名备份，避免误入 boot.scr/armbianEnv.txt 路线。
+  [[ -d "$OFFICIAL_DEB_DIR" ]] || die "official deb dir not found: $OFFICIAL_DEB_DIR"
+  DEB_IMG="$RUN/deb-img"
+  DEB_MOD="$RUN/deb-mod"
+  mkdir -p "$DEB_IMG" "$DEB_MOD"
+  found_img_deb=0
+  for d in "$OFFICIAL_DEB_DIR"/*.deb; do
+    [[ -f "$d" ]] || continue
+    case "$(basename "$d")" in
+      linux-image-*) dpkg-deb -x "$d" "$DEB_IMG"; found_img_deb=1 ;;
+      *) dpkg-deb -x "$d" "$DEB_MOD" ;;
+    esac
+  done
+  [[ $found_img_deb -eq 1 ]] || die "no linux-image-*.deb found in $OFFICIAL_DEB_DIR"
+  [[ -f "$DEB_IMG/boot/vmlinuz-$KERNEL_RELEASE" ]] || die "vmlinuz-$KERNEL_RELEASE missing in linux-image deb"
+  cp -f "$DEB_IMG/boot/vmlinuz-$KERNEL_RELEASE" "$RUN/p1/vmlinuz-$KERNEL_RELEASE"
+
+  if [[ ! -f "$RUN/p1/uInitrd-$KERNEL_RELEASE" ]]; then
+    SRC_UI=""
+    if [[ -f "$RUN/p1/uInitrd" ]]; then SRC_UI="$RUN/p1/uInitrd";
+    else SRC_UI=$(ls "$RUN/p1"/uInitrd-* 2>/dev/null | head -1 || true); fi
+    [[ -n "$SRC_UI" && -f "$SRC_UI" ]] || die "no base uInitrd found on P1 to seed uInitrd-$KERNEL_RELEASE"
+    cp -f "$SRC_UI" "$RUN/p1/uInitrd-$KERNEL_RELEASE"
+  fi
+
+  ln -sfn "vmlinuz-$KERNEL_RELEASE" "$RUN/p1/Image"
+  ln -sfn "uInitrd-$KERNEL_RELEASE" "$RUN/p1/uInitrd"
+  mkdir -p "$RUN/p1/extlinux"
+  cat > "$RUN/p1/extlinux/extlinux.conf" <<EOF
+default GM800
+
+label GM800
+    kernel /vmlinuz-$KERNEL_RELEASE
+    initrd /uInitrd-$KERNEL_RELEASE
+    fdt /dtb/rockchip/rk3566-gm800.dtb
+    append root=UUID=$ROOT_UUID rootwait rootfstype=btrfs console=tty1 console=ttyS2,1500000 loglevel=4 consoleblank=0 cma=256M net.ifnames=0 panic=20
+EOF
+  [[ -f "$RUN/p1/boot.scr" ]] && mv -f "$RUN/p1/boot.scr" "$RUN/p1/boot.scr.gm800-bak"
 else
-  cat > "$ENV" <<EOF
+  cp -f "$REPO/adaptation/boot/boot.gm800.cmd" "$RUN/p1/boot.gm800.cmd"
+  ENV="$RUN/p1/armbianEnv.txt"
+  if [[ -f "$ENV" ]]; then
+    sed -i 's|^fdtfile=.*|fdtfile=rockchip/rk3566-gm800.dtb|' "$ENV"
+    sed -i "s|^rootdev=.*|rootdev=UUID=$ROOT_UUID|" "$ENV"
+    grep -q '^rootdev=' "$ENV" || echo "rootdev=UUID=$ROOT_UUID" >> "$ENV"
+  else
+    cat > "$ENV" <<EOF
 verbosity=4
 bootlogo=false
 console=both
@@ -234,18 +280,51 @@ rootdev=UUID=$ROOT_UUID
 rootfstype=btrfs
 extraboardargs=net.ifnames=0
 EOF
+  fi
+  mkimage -C none -A arm -T script -d "$REPO/adaptation/boot/boot.gm800.cmd" "$RUN/p1/boot.scr"
 fi
-mkimage -C none -A arm -T script -d "$REPO/adaptation/boot/boot.gm800.cmd" "$RUN/p1/boot.scr"
 
 log "Overlay GM800 modules and services"
+P2_MODLIB="$RUN/p2/usr/lib/modules"
+[[ -L "$RUN/p2/lib" ]] || { [[ ! -d "$RUN/p2/usr/lib/modules" ]] && P2_MODLIB="$RUN/p2/lib/modules"; }
+
+if [[ -n "$OFFICIAL_DEB_DIR" ]]; then
+  # 安装官方 deb 自带的内核模块树（gslx6801-ts.ko、videobuf2-dma-sg.ko 等都在其中）
+  for src in "$DEB_IMG/usr/lib/modules/$KERNEL_RELEASE" "$DEB_IMG/lib/modules/$KERNEL_RELEASE" \
+             "$DEB_MOD/usr/lib/modules/$KERNEL_RELEASE" "$DEB_MOD/lib/modules/$KERNEL_RELEASE"; do
+    if [[ -d "$src" ]]; then
+      mkdir -p "$P2_MODLIB/$KERNEL_RELEASE"
+      cp -a "$src/." "$P2_MODLIB/$KERNEL_RELEASE/"
+    fi
+  done
+fi
+
 if [[ -n "$MODULE_DIR" ]]; then
-  MODDIR="$RUN/p2/usr/lib/modules/$KERNEL_RELEASE/updates/gm800"
-  mkdir -p "$MODDIR"
-  find "$MODULE_DIR" -type f -name '*.ko' -exec cp -f {} "$MODDIR/" \;
-  [[ $(find "$MODDIR" -type f -name '*.ko' | wc -l) -gt 0 ]] || die "module directory has no .ko files"
+  # 优先支持 Release tar.gz 解包出的完整目录结构（usr/lib/modules/...），
+  # 保留模块原相对路径覆盖/补充到目标内核目录；兼容旧的平铺 .ko 目录。
+  if [[ -d "$MODULE_DIR/usr/lib/modules" ]]; then
+    mkdir -p "$P2_MODLIB"
+    cp -a "$MODULE_DIR/usr/lib/modules/." "$P2_MODLIB/"
+  elif [[ -d "$MODULE_DIR/lib/modules" ]]; then
+    mkdir -p "$P2_MODLIB"
+    cp -a "$MODULE_DIR/lib/modules/." "$P2_MODLIB/"
+  else
+    MODDIR="$P2_MODLIB/$KERNEL_RELEASE/updates/gm800"
+    mkdir -p "$MODDIR"
+    find "$MODULE_DIR" -type f -name '*.ko' -exec cp -f {} "$MODDIR/" \;
+  fi
+  [[ $(find "$P2_MODLIB/$KERNEL_RELEASE" -type f -name '*.ko' | wc -l) -gt 0 ]] || die "target kernel dir has no .ko files"
   MODULE_STATE="fixed-bundle-overlay"
 else
   MODULE_STATE="official-modules-retained-no-gm800-ko-bundle"
+fi
+
+if [[ -n "$OFFICIAL_DEB_DIR" ]]; then
+  # 触摸 gslx6801-ts 官方 .ko 无 of 别名，必须开机自启
+  mkdir -p "$RUN/p2/etc/modules-load.d"
+  echo "gslx6801-ts" > "$RUN/p2/etc/modules-load.d/gslx6801-ts.conf"
+  [[ -f "$RUN/p2/etc/ophub-release" ]] && \
+    sed -i "s|^KERNEL_VERSION=.*|KERNEL_VERSION='$KERNEL_RELEASE'|" "$RUN/p2/etc/ophub-release"
 fi
 
 if [[ -d "$REPO/adaptation/board-overlay" ]]; then
@@ -287,11 +366,14 @@ log "Rebuild module index"
 depmod -b "$RUN/p2" "$KERNEL_RELEASE"
 
 log "Patch uInitrd cold boot"
-if [[ -f "$RUN/p1/uInitrd" ]]; then
-  PATCH_OUT="$RUN/uInitrd.patched"
-  bash "$REPO/adaptation/boot/patch-uinitrd.sh" "$RUN/p1/uInitrd" "$PATCH_OUT" >/dev/null
-  cp -f "$PATCH_OUT" "$RUN/p1/uInitrd"
-fi
+for ui_target in "$RUN/p1/uInitrd" "$RUN/p1/uInitrd-$KERNEL_RELEASE"; do
+  # 跳过软链接（ln -sfn 已指向同一实体，避免重复打补丁）
+  if [[ -f "$ui_target" && ! -L "$ui_target" ]]; then
+    PATCH_OUT="$RUN/uInitrd-$(basename "$ui_target").patched"
+    bash "$REPO/adaptation/boot/patch-uinitrd.sh" "$ui_target" "$PATCH_OUT" >/dev/null
+    cp -f "$PATCH_OUT" "$ui_target"
+  fi
+done
 
 sync
 umount "$RUN/p2"

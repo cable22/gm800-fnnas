@@ -25,10 +25,15 @@ on:
         type: string
         default: ''
       module_bundle_sha256:
-        description: 'SHA-256 of the GM800 module bundle'
+        description: 'SHA-256 of the GM800 module bundle (optional when using fixed Release tag URL)'
         required: false
         type: string
         default: ''
+      kernel_release:
+        description: 'Target official kernel release (e.g. 6.18.18.c1276-trim; empty keeps legacy 6.18.18-trim boot.scr flow)'
+        required: false
+        type: string
+        default: '6.18.18.c1276-trim'
       layout:
         description: 'Partition layout: p1-p2 (ophub P1/P2 img.gz) or p1-p2-p3 (P1 511M + P2 6G + P3 64G + ~46G free, loader-safe tar.gz bundle)'
         required: false
@@ -83,17 +88,24 @@ jobs:
           curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 900 "$url" --output "$RUNNER_TEMP/${{ inputs.base_asset }}"
           echo "${{ inputs.base_sha256 }}  $RUNNER_TEMP/${{ inputs.base_asset }}" | sha256sum -c -
 
-      - name: Download fixed GM800 module bundle
-        if: inputs.module_bundle_url != ''
+      - name: Download GM800 module bundle
+        if: inputs.module_bundle_url != '' || inputs.kernel_release != ''
         env:
-          MODULE_URL: ${{ inputs.module_bundle_url }}
+          MODULE_URL: ${{ inputs.module_bundle_url != '' && inputs.module_bundle_url || format('https://github.com/{0}/releases/download/gm800-ota-modules-{1}/gm800-ota-modules-{1}.tar.gz', github.repository, inputs.kernel_release) }}
           MODULE_SHA: ${{ inputs.module_bundle_sha256 }}
         run: |
-          [[ "$MODULE_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo 'module_bundle_sha256 is required' >&2; exit 1; }
           curl --fail --silent --show-error --location --retry 3 --connect-timeout 10 --max-time 900 "$MODULE_URL" --output "$RUNNER_TEMP/gm800-modules.tar.gz"
-          echo "$MODULE_SHA  $RUNNER_TEMP/gm800-modules.tar.gz" | sha256sum -c -
+          if [[ -n "$MODULE_SHA" ]]; then
+            [[ "$MODULE_SHA" =~ ^[0-9a-f]{64}$ ]] || { echo 'module_bundle_sha256 must be 64 hex chars' >&2; exit 1; }
+            echo "$MODULE_SHA  $RUNNER_TEMP/gm800-modules.tar.gz" | sha256sum -c -
+          fi
           mkdir -p "$RUNNER_TEMP/gm800-modules"
           tar -xzf "$RUNNER_TEMP/gm800-modules.tar.gz" -C "$RUNNER_TEMP/gm800-modules"
+
+      - name: Fetch official kernel debs for target release
+        if: inputs.kernel_release != ''
+        run: |
+          python3 kernel-ota/scripts/fetch_official.py --out "$RUNNER_TEMP/official-debs" --kernel-release "${{ inputs.kernel_release }}"
 
       - name: Stage fixed GM800 DTB
         run: |
@@ -109,12 +121,15 @@ jobs:
             --base "$RUNNER_TEMP/${{ inputs.base_asset }}"
             --base-sha256 '${{ inputs.base_sha256 }}'
             --kernel-commit '${{ inputs.kernel_commit }}'
-            --kernel-release 6.18.18-trim
+            --kernel-release '${{ inputs.kernel_release != '' && inputs.kernel_release || '6.18.18-trim' }}'
             --layout '${{ inputs.layout }}'
             --dtb "$GITHUB_WORKSPACE/dist/dtb/rk3566-gm800.dtb"
             --outdir "$GITHUB_WORKSPACE/dist"
             --workdir "$RUNNER_TEMP/gm800-build"
           )
+          if [[ -d "$RUNNER_TEMP/official-debs" && -n "${{ inputs.kernel_release }}" ]]; then
+            args+=(--official-deb-dir "$RUNNER_TEMP/official-debs")
+          fi
           if [[ -d "$RUNNER_TEMP/gm800-modules" ]]; then
             args+=(--module-dir "$RUNNER_TEMP/gm800-modules")
           fi

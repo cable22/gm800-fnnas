@@ -69,6 +69,38 @@ log "target=$TARGET asset=$ASSET_KREL abi_ok=$ABI_OK link=$LINK_TARGET"
 
 [ "$WRITE" -eq 1 ] || exit 0
 
+# OTA 模块补齐：若本地资产库没有与目标内核 ABI 匹配的模块，
+# 先尝试从 GitHub Release 拉取对应版本的预编模块包（CI build-kernel-ota 产物）。
+# 拉到且 vermagic 匹配才允许切到新内核；否则保持保底内核（ABI_OK=0）。
+if [ "$ABI_OK" -eq 0 ] && [ "$TARGET" != "$ASSET_KREL" ]; then
+    dl_dir=$(mktemp -d /tmp/gm800-ota-mod.XXXXXX 2>/dev/null || true)
+    if [ -n "$dl_dir" ] && command -v curl >/dev/null 2>&1; then
+        url="https://github.com/cable22/gm800-fnnas/releases/download/gm800-ota-modules-${TARGET}/gm800-ota-modules-${TARGET}.tar.gz"
+        log "trying module bundle from release: $url"
+        if curl -fsSL --connect-timeout 15 --max-time 180 "$url" -o "$dl_dir/mod.tar.gz" 2>/dev/null && \
+           tar -xzf "$dl_dir/mod.tar.gz" -C "$dl_dir" usr/lib/modules/"$TARGET" 2>/dev/null; then
+            # 校验包里模块 vermagic 与目标内核匹配
+            probe_ko=$(find "$dl_dir/usr/lib/modules/$TARGET" -name '*.ko' | head -1)
+            pv=$(modinfo -F vermagic "$probe_ko" 2>/dev/null | head -1)
+            if [ -n "$pv" ] && { [ -z "$TARGET_VERMAGIC" ] || [ "$pv" = "$TARGET_VERMAGIC" ]; }; then
+                mkdir -p "/usr/lib/modules/$TARGET"
+                ( cd "$dl_dir/usr/lib/modules/$TARGET" && tar cf - . ) | tar xf - -C "/usr/lib/modules/$TARGET"
+                depmod -a "$TARGET" 2>/dev/null || true
+                ASSET_KREL=$TARGET
+                ASSET_VERMAGIC=$pv
+                ABI_OK=1
+                LINK_TARGET=$TARGET
+                log "installed release modules for $TARGET, ABI now OK"
+            else
+                log "release modules vermagic mismatch ($pv != $TARGET_VERMAGIC); keep fallback"
+            fi
+        else
+            log "no matching release module bundle for $TARGET; keep fallback kernel $LINK_TARGET"
+        fi
+    fi
+    rm -rf "$dl_dir"
+fi
+
 # DTB（主线通用，不依赖 vermagic）
 mkdir -p "/boot/dtb/rockchip" "/usr/lib/linux-image-$TARGET/rockchip" 2>/dev/null || true
 [ -f "$DTB_SRC" ] && install -m 0644 "$DTB_SRC" "/boot/dtb/$DTB_REL"
@@ -112,6 +144,22 @@ done
 if [ "$ABI_OK" -eq 1 ]; then
     [ -f "/boot/vmlinuz-$LINK_TARGET" ] && ln -sfn "vmlinuz-$LINK_TARGET" /boot/Image
     [ -f "/boot/uInitrd-$LINK_TARGET" ] && ln -sfn "uInitrd-$LINK_TARGET" /boot/uInitrd
+fi
+
+# extlinux.conf 保护：本板 U-Boot sysboot 优先读 extlinux.conf。
+# 官方 zzz-fnnas-boot-setup 只更新 kernel/initrd 版本号、不管模块是否齐；
+# 这里强制让 kernel/initrd 指向经过模块 ABI 校验的 LINK_TARGET（保底内核），
+# fdt 指向 GM800 正式 DTB，防止 OTA 后重启进缺外挂驱动的新内核导致丢屏/丢触摸。
+if [ -f /boot/extlinux/extlinux.conf ] && [ -f "/boot/vmlinuz-$LINK_TARGET" ]; then
+    EX=/boot/extlinux/extlinux.conf
+    cp -n "$EX" "${EX}.gm800-bak" 2>/dev/null || true
+    sed -i \
+        -e "s|^[[:space:]]*kernel .*|    kernel /vmlinuz-$LINK_TARGET|" \
+        -e "s|^[[:space:]]*initrd .*|    initrd /uInitrd-$LINK_TARGET|" \
+        -e "s|^[[:space:]]*fdt .*|    fdt /dtb/rockchip/rk3566-gm800.dtb|" \
+        "$EX"
+    # 保证 GM800 用的 root/append 参数不被冲掉：不动 append 行其余参数
+    log "updated extlinux.conf -> kernel/uInitrd $LINK_TARGET, fdt rk3566-gm800.dtb"
 fi
 
 # 板型注册：fdtfile 始终 GM800；内核版本同步

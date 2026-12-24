@@ -52,8 +52,9 @@ else
     fail touch.gsl6801 "找不到 gslX6801"
 fi
 
-echo "--- 3. 按键与红外 ---"
-for want in gpio-keys-polled adc-keys gpio-keys gpio_ir_recv; do
+echo "--- 3. 按键 ---"
+# GM800 实机无红外接收器，DTB 已移除 ir-receiver 节点
+for want in gpio-keys-polled adc-keys gpio-keys; do
     if grep -qx "\"$want\"" <(sed -n 's/^N: Name="\(.*\)"/"\1"/p' /proc/bus/input/devices); then
         pass "input.$want" "已注册"
     else
