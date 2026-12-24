@@ -255,8 +255,12 @@ fi
 # Remove machine-specific identity and private authorization material.
 rm -rf "$RUN/p2/root/.ssh"
 find "$RUN/p2" -type f \( -name authorized_keys -o -name id_rsa -o -name id_ed25519 -o -name id_ecdsa -o -name id_dsa \) -delete
-find "$RUN/p2/etc/ssh" -type f -name 'ssh_host_*_key' -delete 2>/dev/null || true
+# Delete both private host keys and stale .pub so first boot generates a clean pair.
+find "$RUN/p2/etc/ssh" -type f -name 'ssh_host_*' -delete 2>/dev/null || true
 rm -rf "$RUN/p2/etc/ssl/private"
+# Drop upstream image-build editor / shell / SQL history leftovers.
+rm -f "$RUN/p2/root/.bash_history" "$RUN/p2/root/.viminfo" "$RUN/p2/root/.psql_history" "$RUN/p2/root/.lesshst" \
+      "$RUN/p2/var/lib/postgresql/.bash_history" "$RUN/p2/var/lib/postgresql/.psql_history"
 python3 - "$RUN/p2" <<'PY'
 from pathlib import Path
 import sys
