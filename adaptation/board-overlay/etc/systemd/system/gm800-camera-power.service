@@ -1,0 +1,11 @@
+[Unit]
+Description=GM800 camera hi846 keep powered on
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gm800-camera-power.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

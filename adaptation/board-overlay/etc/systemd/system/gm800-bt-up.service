@@ -1,0 +1,11 @@
+[Unit]
+Description=GM800 AIC8800 Bluetooth hci0 enable
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gm800-bt-up.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -178,6 +178,28 @@ build_mod "$D" $'obj-m := video_rkisp.o\nvideo_rkisp-y := hw.o dev.o rkisp.o reg
     "$INC -I$D -I$D/shim -DCONFIG_CPU_RK3568=1 -DCONFIG_VIDEO_ROCKCHIP_ISP=1 -DCONFIG_VIDEO_ROCKCHIP_ISP_VERSION_V21=1"
 install_ko "$D" video_rkisp.ko kernel/drivers/media/platform/rockchip/isp/video_rkisp.ko
 
+# 11. hi846 (mainline v6.18 + GM800 bring-up fixes, verified live image capture on c1276):
+#  - 20ms power-on settling delay (stock 30us causes cold-start I2C NACK -6)
+#  - .get_mbus_config for BSP csi2-dphy link (stock returns -ENOIOCTLCMD / -515)
+#  - clk_set_rate(clock, 25MHz) to match sensor external clock
+#  - treat non-negative __v4l2_ctrl_handler_setup / pm_runtime_resume_and_get
+#    results as success: __v4l2_ctrl_handler_setup returns positive count (1),
+#    stock 'if (ret)' aborted before mode_select and called stop_streaming.
+echo "== 11. hi846 =="
+D=$(st hi846 "$SRC/vendor-rebuild/src/hi846/hi846.c")
+build_mod "$D" 'obj-m := hi846.o' "$INC"
+install_ko "$D" hi846.ko kernel/drivers/media/i2c/hi846.ko
+
+# 12. Rockchip CSI2 DPHY (BSP driver rebuilt for official headers; official kernel
+#     config does not build CONFIG_PHY_ROCKCHIP_CSI2_DPHY)
+echo "== 12. csi2-dphy =="
+D=$(st dphy "$SRC"/vendor-rebuild/src/dphy/*.[ch])
+mkdir -p "$D/shim/linux"
+printf '#include <generated/uapi/linux/version.h>\n' > "$D/shim/linux/version.h"
+build_mod "$D" 'obj-m := phy-rockchip-csi2-dphy.o phy-rockchip-csi2-dphy-hw.o' "$INC -I$D/shim"
+install_ko "$D" phy-rockchip-csi2-dphy.ko kernel/drivers/phy/rockchip/phy-rockchip-csi2-dphy.ko
+install_ko "$D" phy-rockchip-csi2-dphy-hw.ko kernel/drivers/phy/rockchip/phy-rockchip-csi2-dphy-hw.ko
+
 python3 scripts/verify_modules.py --modules-root "$OUT/rootfs" --headers "$HDR" \
     --reference-ko "$REF_KO" --vmlinuz-sha256 "$VMLINUX_SHA" \
     --out-json "$OUT/manifest.json" \

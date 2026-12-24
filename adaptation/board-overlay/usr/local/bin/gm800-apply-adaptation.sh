@@ -136,7 +136,7 @@ fi
 
 # 服务 enable
 systemctl daemon-reload 2>/dev/null || true
-for u in gm800-screen-idle gm800-powerkey gm800-dmc gm800-offline-packages; do
+for u in gm800-screen-idle gm800-powerkey gm800-dmc gm800-offline-packages gm800-camera-power gm800-bt-up; do
     systemctl enable "$u" >/dev/null 2>&1 || true
 done
 

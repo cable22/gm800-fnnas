@@ -329,6 +329,15 @@ fi
 
 if [[ -d "$REPO/adaptation/board-overlay" ]]; then
   cp -a "$REPO/adaptation/board-overlay/." "$RUN/p2/"
+  # 摄像头与蓝牙开机自启：在目标 rootfs 内建启用链接（不在 git 仓库内建软链接）
+  chmod 0755 "$RUN/p2/usr/local/sbin/gm800-camera-power.sh" \
+             "$RUN/p2/usr/local/sbin/gm800-bt-up.sh" 2>/dev/null || true
+  mkdir -p "$RUN/p2/etc/systemd/system/multi-user.target.wants"
+  for unit in gm800-camera-power.service gm800-bt-up.service; do
+    if [[ -f "$RUN/p2/etc/systemd/system/$unit" ]]; then
+      ln -sfn "../$unit" "$RUN/p2/etc/systemd/system/multi-user.target.wants/$unit"
+    fi
+  done
 fi
 
 # Remove machine-specific identity and private authorization material.
