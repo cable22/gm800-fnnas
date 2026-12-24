@@ -427,8 +427,9 @@ AICSVC_EOF
     sed -i "s/^FDTFILE=.*/FDTFILE='rk3566-gm800.dtb'/" "$RUN/p2/etc/ophub-release"
   fi
 
-  # Ensure SSH host keys & snakeoil exist BEFORE ssh / postgresql start on first boot
-  for d in ssh.service.d postgresql.service.d postgresql@.service.d; do
+  # Ensure snakeoil cert exists BEFORE postgresql starts on first boot.
+  # SSH follows official fnOS policy: disabled by default, user enables it in Web UI.
+  for d in postgresql.service.d postgresql@.service.d; do
     mkdir -p "$RUN/p2/etc/systemd/system/$d"
     printf '[Unit]\nAfter=gm800-firstboot.service\nWants=gm800-firstboot.service\n' > "$RUN/p2/etc/systemd/system/$d/10-gm800-firstboot.conf"
   done
@@ -443,17 +444,9 @@ AICSVC_EOF
       ln -sfn "../$unit" "$WANTSDIR/$unit"
     fi
   done
-  # SSH is disabled by default in the fnOS base image; enable via systemctl --root so
-  # both multi-user.target.wants/ssh.service and Alias=sshd.service are created just
-  # like runtime 'systemctl enable ssh.service' (SysV sync otherwise drops ssh.service).
-  SSH_UNIT="$RUN/p2/lib/systemd/system/ssh.service"
-  [[ -f "$SSH_UNIT" ]] || SSH_UNIT="$RUN/p2/usr/lib/systemd/system/ssh.service"
-  if [[ -f "$SSH_UNIT" ]]; then
-    SSH_TARGET="/lib/systemd/system/ssh.service"
-    [[ "$SSH_UNIT" == "$RUN/p2/usr/"* ]] && SSH_TARGET="/usr/lib/systemd/system/ssh.service"
-    ln -sfn "$SSH_TARGET" "$WANTSDIR/ssh.service"
-    ln -sfn "$SSH_TARGET" "$RUN/p2/etc/systemd/system/sshd.service"
-  fi
+  # Do NOT force-enable ssh.service here (official fnOS leaves SSH off until enabled
+  # in the Web UI). Remove any inherited ssh enablement so official default is kept.
+  rm -f "$WANTSDIR/ssh.service" "$RUN/p2/etc/systemd/system/sshd.service"
   if [[ -f "$RUN/p2/etc/systemd/system/phy-led.service" ]]; then
     ln -sfn "/etc/systemd/system/phy-led.service" "$WANTSDIR/phy-led.service"
   fi
