@@ -1719,33 +1719,41 @@
                 reg = <0x0 0xfe38c000 0x0 0x4000>;
                 #address-cells = <1>;
                 #size-cells = <1>;
-                clocks = <&cru CLK_OTPC_NS_USR>, <&cru CLK_OTPC_NS_SBPI>,
-                         <&cru PCLK_OTPC_NS>, <&cru PCLK_OTPPHY>;
-                clock-names = "usr", "sbpi", "apb", "phy";
-                resets = <&cru SRST_OTPPHY>;
-                reset-names = "otp_phy";
+                /* BSP rockchip-otp 驱动要求官方时钟/复位名称与顺序，否则报 Failed to get clk 'otp' */
+                clocks = <&cru CLK_OTPC_NS_USR>, <&cru PCLK_OTPC_NS>,
+                         <&cru PCLK_OTPPHY>, <&cru CLK_OTPC_NS_SBPI>;
+                clock-names = "otp", "apb_pclk", "phy", "sbpi";
+                resets = <&cru SRST_OTPC_NS_USR>, <&cru SRST_P_OTPC_NS>,
+                         <&cru SRST_OTPPHY>, <&cru SRST_OTPC_NS_SBPI>;
+                reset-names = "otp", "apb", "phy", "sbpi";
 
-                /* 只保留 NPU 用的 nvmem cells */
-                npu_leakage: npu-leakage@1c {
-                        reg = <0x1c 0x1>;
-                };
-                core_pvtm: core-pvtm@2a {
-                        reg = <0x2a 0x2>;
-                };
-                mbist_vmin: mbist-vmin@9 {
-                        reg = <0x09 0x1>;
-                        bits = <0 4>;
-                };
-                npu_opp_info: npu-opp-info@42 {
-                        reg = <0x42 0x6>;
-                };
-                specification_serial_number: specification-serial-number@7 {
-                        reg = <0x07 0x1>;
-                        bits = <0 5>;
-                };
-                remark_spec_serial_number: remark-spec-serial-number@56 {
-                        reg = <0x56 0x1>;
-                        bits = <0 5>;
+                nvmem-layout {
+                        compatible = "fixed-layout";
+                        #address-cells = <1>;
+                        #size-cells = <1>;
+
+                        /* 只保留 NPU 用的 nvmem cells */
+                        npu_leakage: npu-leakage@1c {
+                                reg = <0x1c 0x1>;
+                        };
+                        core_pvtm: core-pvtm@2a {
+                                reg = <0x2a 0x2>;
+                        };
+                        mbist_vmin: mbist-vmin@9 {
+                                reg = <0x09 0x1>;
+                                bits = <0 4>;
+                        };
+                        npu_opp_info: npu-opp-info@42 {
+                                reg = <0x42 0x6>;
+                        };
+                        specification_serial_number: specification-serial-number@7 {
+                                reg = <0x07 0x1>;
+                                bits = <0 5>;
+                        };
+                        remark_spec_serial_number: remark-spec-serial-number@56 {
+                                reg = <0x56 0x1>;
+                                bits = <0 5>;
+                        };
                 };
         };
 
@@ -1838,6 +1846,7 @@
                 compatible = "rockchip,rk3568-rknpu", "rockchip,rknpu";
                 reg = <0x0 0xfde40000 0x0 0x10000>;
                 interrupts = <GIC_SPI 151 IRQ_TYPE_LEVEL_HIGH>;
+                interrupt-names = "npu_irq";
                 clocks = <&scmi_clk 2>, <&cru CLK_NPU>, <&cru ACLK_NPU>, <&cru HCLK_NPU>;
                 clock-names = "scmi_clk", "clk", "aclk", "hclk";
                 assigned-clocks = <&cru CLK_NPU>;
