@@ -163,6 +163,21 @@ make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" \
     KCFLAGS="$INC -DCONFIG_DRM_PANFROST_MODULE=1 -DCONFIG_DRM_PANFROST=1 -Wno-error" modules
 install_ko "$D" panfrost.ko kernel/drivers/gpu/drm/panfrost/panfrost.ko
 
+# 10. video_rkisp (official c1276 lacks CONFIG_VIDEO_ROCKCHIP_ISP; RK3568 = ISP_V21)
+# Adapted for mainline-derived 6.18 headers:
+#  - drop unexported v4l2_async_notifier_clr_unready_dev call (debug param only)
+#  - 2-arg devm_reset_control_array_get(dev, 0)
+#  - quoted MODULE_IMPORT_NS("...")
+#  - vb2_cma_sg_memops -> exported vb2_dma_sg_memops (CONFIG_VIDEOBUF2_CMA_SG is off)
+echo "== 10. video_rkisp =="
+D="$WORK/stage/isp"
+mkdir -p "$D/shim/linux"
+cp "$SRC"/vendor-rebuild/src/isp/*.[ch] "$D/"
+printf '#include <generated/uapi/linux/version.h>\n' > "$D/shim/linux/version.h"
+build_mod "$D" $'obj-m := video_rkisp.o\nvideo_rkisp-y := hw.o dev.o rkisp.o regs.o common.o isp_stats.o isp_params.o capture.o dmarx.o csi.o procfs.o isp_stats_v21.o isp_params_v21.o capture_v21.o' \
+    "$INC -I$D -I$D/shim -DCONFIG_CPU_RK3568=1 -DCONFIG_VIDEO_ROCKCHIP_ISP=1 -DCONFIG_VIDEO_ROCKCHIP_ISP_VERSION_V21=1"
+install_ko "$D" video_rkisp.ko kernel/drivers/media/platform/rockchip/isp/video_rkisp.ko
+
 python3 scripts/verify_modules.py --modules-root "$OUT/rootfs" --headers "$HDR" \
     --reference-ko "$REF_KO" --vmlinuz-sha256 "$VMLINUX_SHA" \
     --out-json "$OUT/manifest.json" \
