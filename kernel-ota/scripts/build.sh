@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Build GM800 external modules against official FnNAS kernel headers.
+# Must run on native ARM64 Linux (e.g. GitHub runner ubuntu-24.04-arm).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+SRC=$PWD
+WORK=${WORK:-/tmp/gm800-ota-build}
+OUT=${OUT:-$SRC/dist}
+KREL=${KREL:?KREL env var is required, e.g. 6.18.18.c1276-trim}
+
+rm -rf "$WORK" "$OUT"
+mkdir -p "$WORK" "$OUT"
+
+python3 scripts/fetch_official.py --out "$WORK/debs" --kernel-release "$KREL"
+mkdir -p "$WORK/root"
+for d in "$WORK/debs"/*.deb; do dpkg-deb -x "$d" "$WORK/root"; done
+
+HDR="$WORK/root/usr/src/linux-headers-$KREL"
+test -f "$HDR/Makefile"
+MODROOT="$OUT/rootfs/usr/lib/modules/$KREL"
+SYMS_FILE="$WORK/extra.symvers"
+: > "$SYMS_FILE"
+
+REF_KO="$WORK/root/lib/modules/$KREL/kernel/drivers/input/keyboard/gpio_keys.ko"
+[ -f "$REF_KO" ] || REF_KO=$(find "$WORK/root/lib/modules/$KREL" -name '*.ko' | head -1)
+VMLINUX="$WORK/root/boot/vmlinuz-$KREL"
+VMLINUX_SHA=$(sha256sum "$VMLINUX" | awk '{print $1}')
+
+# build_mod <stage_dir> <makefile_content|KEEP> <kcflags> [extra_make_args]
+build_mod() {
+    local sdir="$1" mk="$2" kcf="$3" margs="${4:-}"
+    [ "$mk" = "KEEP" ] || printf '%s\n' "$mk" > "$sdir/Makefile"
+    make -C "$HDR" M="$sdir" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" clean >/dev/null 2>&1 || true
+    local sym_args=""
+    [ -s "$SYMS_FILE" ] && sym_args="KBUILD_EXTRA_SYMBOLS=$SYMS_FILE"
+    # shellcheck disable=SC2086
+    make -C "$HDR" M="$sdir" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" \
+        KCFLAGS="$kcf -Wno-error" $sym_args $margs modules
+    if [ -f "$sdir/Module.symvers" ]; then cat "$sdir/Module.symvers" >> "$SYMS_FILE"; fi
+}
+
+install_ko() { # stage_dir built_name.ko target_rel_under_modroot
+    local sdir="$1" base="$2" rel="$3"
+    test -f "$sdir/$base"
+    mkdir -p "$MODROOT/$(dirname "$rel")"
+    cp "$sdir/$base" "$MODROOT/$rel"
+    echo "OK $rel"
+}
+
+st() { # create stage dir and copy files: st name file...
+    local d="$WORK/stage/$1"; shift
+    rm -rf "$d"; mkdir -p "$d"
+    for f in "$@"; do cp "$f" "$d/"; done
+    echo "$d"
+}
+
+INC="-I$SRC/vendor-rebuild/inc -I$SRC/vendor-rebuild/inc/internal -I$SRC/vendor-rebuild/src"
+
+echo "== 1. touch =="
+D="$WORK/stage/touch"; mkdir -p "$D"; cp "$SRC/vendor-rebuild/src/touch/"*.[ch] "$D/"
+build_mod "$D" $'obj-m := gslx6801-ts.o\ngslx6801-ts-y := gslx6801.o gsl_point_id.o' "$INC"
+install_ko "$D" gslx6801-ts.ko kernel/drivers/input/touchscreen/gslx6801-ts.ko
+
+echo "== 2. panel-simple =="
+D=$(st panel "$SRC/panel/panel-simple.c")
+build_mod "$D" 'obj-m := panel-simple.o' ""
+install_ko "$D" panel-simple.ko kernel/drivers/gpu/drm/panel/panel-simple.ko
+
+echo "== 3. wiegand =="
+D=$(st wiegand "$SRC"/vendor-rebuild/src/wiegand/*.[ch])
+build_mod "$D" 'obj-m := zed-wiegand.o' "$INC"
+install_ko "$D" zed-wiegand.ko updates/trim/zed-wiegand.ko
+
+echo "== 4. rga =="
+D=$(st rga "$SRC"/vendor-rebuild/src/rga/*.[ch])
+build_mod "$D" $'obj-m := rockchip-rga.o\nrockchip-rga-y := rga.o rga-hw.o rga-buf.o' "$INC"
+install_ko "$D" rockchip-rga.ko kernel/drivers/media/platform/rockchip/rga/rockchip-rga.ko
+
+echo "== 5. audio stack =="
+AR="$SRC/audio/rockchip"
+D=$(st a_utils "$AR/rockchip_utils.c")
+build_mod "$D" $'obj-m := snd-soc-rockchip-utils.o\nsnd-soc-rockchip-utils-y := rockchip_utils.o' "-I$AR"
+install_ko "$D" snd-soc-rockchip-utils.ko kernel/sound/soc/rockchip/snd-soc-rockchip-utils.ko
+
+D=$(st a_dlp "$AR/rockchip_dlp.c")
+build_mod "$D" $'obj-m := snd-soc-rockchip-dlp.o\nsnd-soc-rockchip-dlp-y := rockchip_dlp.o' "-I$AR"
+install_ko "$D" snd-soc-rockchip-dlp.ko kernel/sound/soc/rockchip/snd-soc-rockchip-dlp.ko
+
+D=$(st a_trcm "$AR/rockchip_trcm.c")
+build_mod "$D" $'obj-m := snd-soc-rockchip-trcm.o\nsnd-soc-rockchip-trcm-y := rockchip_trcm.o' "-I$AR"
+install_ko "$D" snd-soc-rockchip-trcm.ko kernel/sound/soc/rockchip/snd-soc-rockchip-trcm.ko
+
+D=$(st a_pdm "$AR/rockchip_pdm.c" "$AR/rockchip_pdm.h")
+build_mod "$D" $'obj-m := snd-soc-rockchip-pdm.o\nsnd-soc-rockchip-pdm-y := rockchip_pdm.o' "-I$AR"
+install_ko "$D" snd-soc-rockchip-pdm.ko kernel/sound/soc/rockchip/snd-soc-rockchip-pdm.ko
+
+D=$(st a_i2s "$AR/rockchip_i2s_tdm.c" "$AR/rockchip_i2s_tdm.h")
+build_mod "$D" $'obj-m := snd-soc-rockchip-i2s-tdm.o\nsnd-soc-rockchip-i2s-tdm-y := rockchip_i2s_tdm.o' "-I$AR"
+install_ko "$D" snd-soc-rockchip-i2s-tdm.ko kernel/sound/soc/rockchip/snd-soc-rockchip-i2s-tdm.ko
+
+D=$(st a_dummy "$SRC/audio/codecs/dummy-codec.c")
+build_mod "$D" $'obj-m := snd-soc-dummy-codec.o\nsnd-soc-dummy-codec-y := dummy-codec.o' ""
+install_ko "$D" snd-soc-dummy-codec.ko kernel/sound/soc/codecs/snd-soc-dummy-codec.ko
+
+D=$(st a_multi "$AR/rockchip_multi_dais.c" "$AR/rockchip_multi_dais_pcm.c" "$AR/rockchip_multi_dais.h")
+build_mod "$D" $'obj-m := snd-soc-rockchip-multi-dais.o\nsnd-soc-rockchip-multi-dais-y := rockchip_multi_dais.o rockchip_multi_dais_pcm.o' "-I$AR"
+install_ko "$D" snd-soc-rockchip-multi-dais.ko kernel/sound/soc/rockchip/snd-soc-rockchip-multi-dais.ko
+
+echo "== 6. dmc =="
+D=$(st dmc "$SRC"/vendor-rebuild/src/dmc/*.[ch])
+mkdir -p "$WORK/dmc-root/drivers/devfreq" "$WORK/dmc-root/drivers/opp"
+cp "$SRC/vendor-rebuild/inc/internal/governor.h" "$WORK/dmc-root/drivers/devfreq/" || true
+cp "$SRC/vendor-rebuild/inc/internal/opp.h" "$WORK/dmc-root/drivers/opp/" || true
+printf "0x00000000\trockchip_init_opp_table\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\trockchip_opp_dvfs_lock\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\trockchip_opp_dvfs_unlock\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\tsip_smc_dram\trockchip_sip\tEXPORT_SYMBOL_GPL\t\n0x00000000\tsip_smc_request_share_mem\trockchip_sip\tEXPORT_SYMBOL_GPL\t\n" > "$WORK/opp.symvers"
+DMC_KCF="$INC -I$WORK/dmc-root/inc -include $SRC/vendor-rebuild/inc/soc/rockchip/rockchip_sip.h -DMODULE -DCONFIG_ARM_ROCKCHIP_DMC_DEVFREQ_MODULE=1 -DCONFIG_ROCKCHIP_SIP=1"
+printf 'obj-m := rockchip_dmc_bsp.o rockchip_dmc_common.o\n' > "$D/Makefile"
+make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" clean >/dev/null 2>&1 || true
+make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" KCFLAGS="$DMC_KCF -Wno-error" KBUILD_EXTRA_SYMBOLS="$WORK/opp.symvers" modules
+install_ko "$D" rockchip_dmc_bsp.ko kernel/drivers/devfreq/rockchip_dmc_bsp.ko
+install_ko "$D" rockchip_dmc_common.ko kernel/drivers/devfreq/rockchip_dmc_common.ko
+
+echo "== 7. rknpu (fixed cookie ABI) =="
+D=$(st rknpu "$SRC"/vendor-rebuild/src/rknpu/*.[ch])
+cp -a "$SRC/vendor-rebuild/src/rknpu/include" "$D/include"
+# keep original rknpu Makefile rules, only switch to obj-m and force key objs (per rebuild_all.sh)
+cp "$SRC/vendor-rebuild/src/rknpu/Makefile" "$D/Makefile"
+sed -i -e 's|^obj-$(CONFIG_ROCKCHIP_RKNPU)|obj-m|' -e 's|-Werror|-Werror -Wno-error|' "$D/Makefile"
+sed -i -E 's|^rknpu-$(CONFIG_ROCKCHIP_RKNPU_(SRAM|FENCE|DRM_GEM)) \+=|rknpu-y +=|' "$D/Makefile"
+printf "0x00000000\trockchip_monitor_check_rate_volt\trockchip_system_monitor\tEXPORT_SYMBOL\t\n0x00000000\trockchip_monitor_dev_high_temp_adjust\trockchip_system_monitor\tEXPORT_SYMBOL\t\n0x00000000\trockchip_monitor_dev_low_temp_adjust\trockchip_system_monitor\tEXPORT_SYMBOL\t\n0x00000000\trockchip_system_monitor_register\trockchip_system_monitor\tEXPORT_SYMBOL\t\n0x00000000\trockchip_system_monitor_unregister\trockchip_system_monitor\tEXPORT_SYMBOL\t\n" > "$D/monitor.symvers"
+make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" clean >/dev/null 2>&1 || true
+make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" \
+    KCFLAGS="$INC -DCONFIG_ROCKCHIP_SYSTEM_MONITOR_MODULE=1 -DCONFIG_ROCKCHIP_RKNPU_DRM_GEM=1 -Wno-error" \
+    KBUILD_EXTRA_SYMBOLS="$D/monitor.symvers" modules
+install_ko "$D" rknpu.ko updates/trim/rk_vcodec/rknpu.ko
+
+echo "== 8. rc-gm800 =="
+D=$(st ir "$SRC/ir/rc-gm800.c")
+build_mod "$D" 'obj-m := rc-gm800.o' ""
+install_ko "$D" rc-gm800.ko kernel/drivers/media/rc/keymaps/rc-gm800.ko
+
+echo "== 9. panfrost GPU =="
+D=$(st panfrost "$SRC"/panfrost/*.c "$SRC"/panfrost/*.h)
+rm -f "$D"/*.mod.c
+sed -e 's/^obj-\$(CONFIG_DRM_PANFROST)/obj-m/' "$SRC/panfrost/Makefile" > "$D/Makefile"
+make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" \
+    KCFLAGS="CONFIG_DRM_PANFROST_MODULE=1 -Wno-error" modules
+install_ko "$D" panfrost.ko kernel/drivers/gpu/drm/panfrost/panfrost.ko
+
+python3 scripts/verify_modules.py --modules-root "$OUT/rootfs" --headers "$HDR" \
+    --reference-ko "$REF_KO" --vmlinuz-sha256 "$VMLINUX_SHA" \
+    --out-json "$OUT/manifest.json"
+cp "$OUT/manifest.json" "$OUT/rootfs/manifest.json"
+tar -czf "$OUT/gm800-ota-modules-$KREL.tar.gz" -C "$OUT/rootfs" usr manifest.json
+sha256sum "$OUT/gm800-ota-modules-$KREL.tar.gz" | tee "$OUT/gm800-ota-modules-$KREL.tar.gz.sha256"
+echo "Build complete: $OUT/gm800-ota-modules-$KREL.tar.gz"

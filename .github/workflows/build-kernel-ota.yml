@@ -1,0 +1,83 @@
+name: Build GM800 external kernel modules
+
+on:
+  workflow_dispatch:
+    inputs:
+      kernel_release:
+        description: '官方内核版本（留空=自动取官方 OTA 当前最新，如 6.18.18.c1276-trim）'
+        type: string
+        default: ''
+      publish_release:
+        description: '编译并校验通过后发布/更新 Pre-release'
+        type: boolean
+        default: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: gm800-kernel-ota-${{ inputs.kernel_release }}
+  cancel-in-progress: false
+
+jobs:
+  build-modules:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install ARM64 native build tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y --no-install-recommends \
+            gcc-12 make bc bison flex libelf-dev libssl-dev kmod python3 ca-certificates curl
+
+      - name: Build external modules against official headers
+        env:
+          INPUT_KREL: ${{ inputs.kernel_release }}
+        run: |
+          set -euo pipefail
+          KREL="$INPUT_KREL"
+          if [ -z "$KREL" ]; then
+            KREL=$(python3 kernel-ota/scripts/fetch_official.py --print-latest-kernel)
+          fi
+          echo "Building external modules for kernel release: $KREL" | tee build-summary.txt
+          KREL="$KREL" bash kernel-ota/scripts/build.sh 2>&1 | tee build-full.log
+
+      - name: Summarize built artifacts
+        if: always()
+        run: |
+          ls -lh kernel-ota/dist/ || true
+          cat kernel-ota/dist/manifest.json | python3 -c 'import sys,json; d=json.load(sys.stdin); print("modules:", d["module_count"], "vermagic:", d["vermagic"])' 2>/dev/null || true
+
+      - name: Upload build artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gm800-ota-modules-build
+          path: |
+            kernel-ota/dist/*.tar.gz
+            kernel-ota/dist/*.sha256
+            kernel-ota/dist/manifest.json
+            build-full.log
+          if-no-files-found: warn
+          retention-days: 7
+
+      - name: Publish Pre-release for device download
+        if: success() && inputs.publish_release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          REL=$(python3 -c "import json; print(json.load(open('kernel-ota/dist/manifest.json'))['kernel_release'])")
+          TAG="gm800-ota-modules-${REL}"
+          FILES="kernel-ota/dist/gm800-ota-modules-${REL}.tar.gz kernel-ota/dist/gm800-ota-modules-${REL}.tar.gz.sha256 kernel-ota/dist/manifest.json"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" $FILES --clobber
+          else
+            gh release create "$TAG" $FILES \
+              --target "$GITHUB_SHA" --prerelease \
+              --title "GM800 官方内核 ${REL} 外挂驱动包（自动编译）" \
+              --notes "由 GitHub Actions (ubuntu-24.04-arm) 使用飞牛官方 headers 编译，已通过 vermagic 与 Module.symvers 符号静态校验。真机硬件验收前标记为测试包，设备下载安装后须配合看门狗验证。"
+          fi
+          gh release view "$TAG" --json tagName,url
