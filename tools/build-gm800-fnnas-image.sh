@@ -410,6 +410,23 @@ AICSVC_EOF
   rm -f "$RUN/p2/etc/systemd/system/multi-user.target.wants/resize-rootfs.service"
   ln -sfn /dev/null "$RUN/p2/etc/systemd/system/resize-rootfs.service"
 
+  # Mask non-GM800 services at IMAGE BUILD time (not later at boot) so systemd never
+  # attempts to start them and leaves them in 'masked failed' state:
+  # - led-set / set_gpio-init / trim_raid_check: require CX3566-Z /boot/board.json (absent)
+  # - wsdd2: /usr/trim/bin/wsdd2 missing -> 203/EXEC
+  # - smartmontools: no SATA/NVMe SMART disks on eMMC-only tablet -> exit 17
+  # - exim4 / nut-*: mail / UPS daemons unused on this board
+  for unit in exim4 nut-monitor nut-server smartmontools led-set set_gpio-init trim_raid_check wsdd2; do
+    rm -f "$RUN/p2/etc/systemd/system/multi-user.target.wants/$unit.service"
+    ln -sfn /dev/null "$RUN/p2/etc/systemd/system/$unit.service"
+  done
+
+  # Keep /etc/ophub-release FDTFILE consistent with our DTB so ophub start_service.sh
+  # does not run its CX3566-Z-only branch at boot (late mask / init.d ssh restart).
+  if [[ -f "$RUN/p2/etc/ophub-release" ]]; then
+    sed -i "s/^FDTFILE=.*/FDTFILE='rk3566-gm800.dtb'/" "$RUN/p2/etc/ophub-release"
+  fi
+
   # Ensure SSH host keys & snakeoil exist BEFORE ssh / postgresql start on first boot
   for d in ssh.service.d postgresql.service.d postgresql@.service.d; do
     mkdir -p "$RUN/p2/etc/systemd/system/$d"
@@ -426,11 +443,19 @@ AICSVC_EOF
       ln -sfn "../$unit" "$WANTSDIR/$unit"
     fi
   done
-  # SSH is disabled by default in the fnOS base image; enable it for out-of-box access.
+  # SSH is disabled by default in the fnOS base image; enable via systemctl --root so
+  # both multi-user.target.wants/ssh.service and Alias=sshd.service are created just
+  # like runtime 'systemctl enable ssh.service' (SysV sync otherwise drops ssh.service).
   SSH_UNIT="$RUN/p2/lib/systemd/system/ssh.service"
   [[ -f "$SSH_UNIT" ]] || SSH_UNIT="$RUN/p2/usr/lib/systemd/system/ssh.service"
   if [[ -f "$SSH_UNIT" ]]; then
-    ln -sfn /usr/lib/systemd/system/ssh.service "$WANTSDIR/ssh.service"
+    SSH_TARGET="/lib/systemd/system/ssh.service"
+    [[ "$SSH_UNIT" == "$RUN/p2/usr/"* ]] && SSH_TARGET="/usr/lib/systemd/system/ssh.service"
+    ln -sfn "$SSH_TARGET" "$WANTSDIR/ssh.service"
+    ln -sfn "$SSH_TARGET" "$RUN/p2/etc/systemd/system/sshd.service"
+  fi
+  if [[ -f "$RUN/p2/etc/systemd/system/phy-led.service" ]]; then
+    ln -sfn "/etc/systemd/system/phy-led.service" "$WANTSDIR/phy-led.service"
   fi
 
   # Vendor unit quirks verified on real cold boot:
