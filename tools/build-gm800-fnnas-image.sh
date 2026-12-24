@@ -329,15 +329,109 @@ fi
 
 if [[ -d "$REPO/adaptation/board-overlay" ]]; then
   cp -a "$REPO/adaptation/board-overlay/." "$RUN/p2/"
-  # 摄像头与蓝牙开机自启：在目标 rootfs 内建启用链接（不在 git 仓库内建软链接）
+
+  log "Deploy full GM800 rootfs adaptation assets (services, hwcheck, offline deps)"
+  ADAPT_ROOTFS="$REPO/adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs"
+  if [[ -d "$ADAPT_ROOTFS" ]]; then
+    cp -a "$ADAPT_ROOTFS/." "$RUN/p2/"
+    # 不启用已废弃的红外配置；旧 6.18.18-trim 模块目录对 c1276 无效，删除省空间防误用
+    rm -f "$RUN/p2/etc/modules-load.d/gm800-ir.conf"
+    rm -f "$RUN/p2/etc/fstab.gm800-storage1"
+    rm -rf "$RUN/p2/usr/local/lib/gm800-adapt/modules"
+  fi
+
   chmod 0755 "$RUN/p2/usr/local/sbin/gm800-camera-power.sh" \
-             "$RUN/p2/usr/local/sbin/gm800-bt-up.sh" 2>/dev/null || true
-  mkdir -p "$RUN/p2/etc/systemd/system/multi-user.target.wants"
-  for unit in gm800-camera-power.service gm800-bt-up.service; do
+             "$RUN/p2/usr/local/sbin/gm800-bt-up.sh" \
+             "$RUN/p2/usr/local/sbin/gm800-firstboot.sh" \
+             "$RUN/p2/usr/local/sbin/gm800-install-offline-packages" \
+             "$RUN/p2/usr/local/bin/gm800-hwcheck.sh" \
+             "$RUN/p2/usr/local/bin/gm800-powerkey.py" \
+             "$RUN/p2/usr/local/bin/gm800-screen-idle" \
+             "$RUN/p2/usr/local/bin/gm800-screen.sh" \
+             "$RUN/p2/usr/local/bin/gm800-storage1.sh" 2>/dev/null || true
+
+  # Hostname GM800 + consistent /etc/hosts (mismatch breaks nmbd / make-ssl-cert)
+  echo "GM800" > "$RUN/p2/etc/hostname"
+  if [[ -f "$RUN/p2/etc/hosts" ]]; then
+    sed -i -e 's|^127\.0\.1\.1.*|127.0.1.1 GM800 fnnas|' -e 's/cx3566-z/GM800/g' "$RUN/p2/etc/hosts"
+    grep -q '^127\.0\.1\.1' "$RUN/p2/etc/hosts" || echo '127.0.1.1 GM800 fnnas' >> "$RUN/p2/etc/hosts"
+  else
+    printf '127.0.0.1\tlocalhost\n127.0.1.1\tGM800 fnnas\n' > "$RUN/p2/etc/hosts"
+  fi
+
+  # rga3 (BSP vendor module) conflicts with mainline rockchip-rga and fails with Bad address;
+  # drop rga3 from modules-load so systemd-modules-load.service passes cleanly.
+  if [[ -f "$RUN/p2/etc/modules-load.d/trim-rk_vcodec.conf" ]]; then
+    sed -i '/^[[:space:]]*rga3[[:space:]]*$/d' "$RUN/p2/etc/modules-load.d/trim-rk_vcodec.conf"
+  fi
+
+  # Fix CX3566-Z base AIC loader: official trim aic8800_fdrv works natively on GM800 SDIO
+  # (provides both wlan0 and btsdio hci0); base load-aic.sh pointed to incompatible
+  # /usr/local/lib/aic8800/*.ko built for a different kernel struct module layout.
+  rm -f "$RUN/p2/usr/local/lib/aic8800/aic8800_bsp.ko" "$RUN/p2/usr/local/lib/aic8800/aic8800_fdrv.ko"
+  mkdir -p "$RUN/p2/usr/local/lib/aic8800"
+  cat > "$RUN/p2/usr/local/lib/aic8800/load-aic.sh" <<'AIC_EOF'
+#!/bin/sh
+# GM800 AIC8800 SDIO loader using official c1276 linux-modules-trim modules.
+set -u
+ln -sf /lib/firmware/regulatory.db-upstream /etc/alternatives/regulatory.db 2>/dev/null || true
+ln -sf /lib/firmware/regulatory.db.p7s-upstream /etc/alternatives/regulatory.db.p7s 2>/dev/null || true
+modprobe cfg80211 2>/dev/null || true
+[ -e /sys/class/net/wlan0 ] || modprobe aic8800_fdrv 2>/dev/null || true
+if [ ! -e /sys/class/net/wlan0 ] && [ ! -d /sys/bus/sdio/devices/mmc1:390b:1 ]; then
+    echo fe2c0000.mmc > /sys/bus/platform/drivers/dwmmc_rockchip/unbind 2>/dev/null || true
+    sleep 1
+    echo fe2c0000.mmc > /sys/bus/platform/drivers/dwmmc_rockchip/bind 2>/dev/null || true
+    sleep 3
+    modprobe aic8800_fdrv 2>/dev/null || true
+fi
+modprobe btsdio 2>/dev/null || true
+exit 0
+AIC_EOF
+  chmod 0755 "$RUN/p2/usr/local/lib/aic8800/load-aic.sh"
+
+  mkdir -p "$RUN/p2/etc/systemd/system"
+  cat > "$RUN/p2/etc/systemd/system/aic-late-load.service" <<'AICSVC_EOF'
+[Unit]
+Description=GM800 AIC8800 SDIO WiFi and BT driver loader
+After=systemd-modules-load.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/aic8800/load-aic.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target
+AICSVC_EOF
+
+  # Fixed 3-partition geometry: P2 stays 6 GiB and P3 is a separate 64 GiB partition.
+  # Mask resize-rootfs.service so fnnas-tf never tries to expand P2 into P3 on first boot.
+  rm -f "$RUN/p2/etc/systemd/system/multi-user.target.wants/resize-rootfs.service"
+  ln -sfn /dev/null "$RUN/p2/etc/systemd/system/resize-rootfs.service"
+
+  # Ensure SSH host keys & snakeoil exist BEFORE ssh / postgresql start on first boot
+  for d in ssh.service.d postgresql.service.d postgresql@.service.d; do
+    mkdir -p "$RUN/p2/etc/systemd/system/$d"
+    printf '[Unit]\nAfter=gm800-firstboot.service\nWants=gm800-firstboot.service\n' > "$RUN/p2/etc/systemd/system/$d/10-gm800-firstboot.conf"
+  done
+
+  # Enable units via .wants symlinks (do not create symlinks inside git repo)
+  WANTSDIR="$RUN/p2/etc/systemd/system/multi-user.target.wants"
+  mkdir -p "$WANTSDIR"
+  for unit in gm800-firstboot.service gm800-camera-power.service gm800-bt-up.service \
+              gm800-screen-on.service gm800-screen-idle.service gm800-powerkey.service \
+              gm800-dmc.service gm800-offline-packages.service aic-late-load.service; do
     if [[ -f "$RUN/p2/etc/systemd/system/$unit" ]]; then
-      ln -sfn "../$unit" "$RUN/p2/etc/systemd/system/multi-user.target.wants/$unit"
+      ln -sfn "../$unit" "$WANTSDIR/$unit"
     fi
   done
+  # SSH is disabled by default in the fnOS base image; enable it for out-of-box access.
+  SSH_UNIT="$RUN/p2/lib/systemd/system/ssh.service"
+  [[ -f "$SSH_UNIT" ]] || SSH_UNIT="$RUN/p2/usr/lib/systemd/system/ssh.service"
+  if [[ -f "$SSH_UNIT" ]]; then
+    ln -sfn /usr/lib/systemd/system/ssh.service "$WANTSDIR/ssh.service"
+  fi
 fi
 
 # Remove machine-specific identity and private authorization material.

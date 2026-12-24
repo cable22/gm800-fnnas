@@ -1,0 +1,12 @@
+[Unit]
+Description=GM800 first-boot hostname, SSH host key and SSL cert initialization
+After=local-fs.target
+Before=ssh.service postgresql.service postgresql@.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gm800-firstboot.sh
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

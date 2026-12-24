@@ -1,6 +1,7 @@
 [Unit]
 Description=GM800 AIC8800 Bluetooth hci0 enable
-After=systemd-modules-load.service
+After=systemd-modules-load.service aic-late-load.service
+Wants=aic-late-load.service
 
 [Service]
 Type=oneshot

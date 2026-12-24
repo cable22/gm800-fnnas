@@ -2,7 +2,7 @@
 c790be82547cc8f0cadf1d8c4f5f51f70d88b63a47ee4c28c2fa34ffec29ce8f  adaptation/board-overlay/etc/modprobe.d/gm800-camera-order.conf
 34d4790132054df95718b2089e4598ce00f5556b6ed68ec2a162b031ebe0b078  adaptation/board-overlay/etc/modules-load.d/zz-gm800-camera.conf
 584e19c4e2edca7a995654b04aeff2a4686468bc281a547ef7d3fcbe825593ba  adaptation/board-overlay/etc/ophub-release.gm800
-c750caf2a8bf4477a779a8bcf4c89da64ddddd2a31c312967db1d13b6edb68a9  adaptation/board-overlay/etc/systemd/system/gm800-bt-up.service
+19cdf422140e7e55f6d7fd986ddf85d7e5d8759109b3408a09698890f00caa6f  adaptation/board-overlay/etc/systemd/system/gm800-bt-up.service
 3136d3e65857e7a20c1d9a29c08fec7634ec461ecba2f6ba5b716d6bbadb539c  adaptation/board-overlay/etc/systemd/system/gm800-camera-power.service
 23068f7ed540c17ce48c8fd323a977ae4659415f735cc02da01232336ae8c508  adaptation/board-overlay/usr/local/bin/gm800-apply-adaptation.sh
 923a3635f0de6b8c0d68063699ec9302d3f080264e8af285da9d0d5d9d981eb7  adaptation/board-overlay/usr/local/bin/hciconfig
@@ -28,7 +28,7 @@ c7f3962c88dcf9519799fbbc8b6ae5425386c971816ea779dccfac9044a4a6d0  adaptation/boa
 221870ef85f8c16c3b7dcdaba5ca8e84eeb602b0113d63a9f701e368384c9f82  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-powerkey.py
 3c0d36c60949bbf1a804fb650eb5ef3208fd5725bff57aa0b480342d1dcd399a  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-screen.sh
 9f66fa7098650997bee34388442a1d603c5acab4b2d5861b5aa2b391abd8c1ff  adaptation/board-overlay/usr/local/lib/gm800-adapt/rootfs/usr/local/bin/gm800-storage1.sh
-0601b852ec7a30ceb800d41bb415bb032f8dc12cc09682dec15de013d118d657  adaptation/board-overlay/usr/local/sbin/gm800-bt-up.sh
+866887383d941f0fcc9a79ac0440edbefe48730e0c3a1d0c8937daf4e12a2fd6  adaptation/board-overlay/usr/local/sbin/gm800-bt-up.sh
 b798d66099de58f1d617397d3910edcc612c47c93b3e44f8ad80b07ba63d50df  adaptation/board-overlay/usr/local/sbin/gm800-camera-power.sh
 daf32aeae799ce946f39696413e99e5af016c2fbf0fdd37432bca8d089f7bc33  adaptation/boot/armbianEnv.txt
 0404e0cc6a40f22ffb58e9139c63c7c99dc46f867810b5bb3ac023addec4d1b1  adaptation/boot/boot.gm800.cmd
