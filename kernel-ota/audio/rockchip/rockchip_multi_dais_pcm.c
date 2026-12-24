@@ -178,19 +178,24 @@ static void dmaengine_mpcm_dma_complete(void *arg)
 	snd_pcm_period_elapsed(substream);
 }
 
-static void dmaengine_mpcm_get_master_chan(struct dmaengine_mpcm_runtime_data *prtd)
+static int mpcm_first_active_chan(struct dmaengine_mpcm_runtime_data *prtd)
 {
 	int i;
 
-	if (unlikely(!prtd))
-		return;
+	if (!prtd)
+		return -1;
+	for (i = 0; i < prtd->num_chans; i++)
+		if (prtd->chans[i])
+			return i;
+	return -1;
+}
 
-	for (i = prtd->num_chans; i > 0; i--) {
-		if (prtd->chans[i - 1]) {
-			prtd->master_chan = i - 1;
-			break;
-		}
-	}
+static void dmaengine_mpcm_get_master_chan(struct dmaengine_mpcm_runtime_data *prtd)
+{
+	int first = mpcm_first_active_chan(prtd);
+
+	if (first >= 0)
+		prtd->master_chan = first;
 }
 
 static int dmaengine_config_interleaved(struct snd_pcm_substream *substream,
@@ -237,7 +242,6 @@ static int dmaengine_mpcm_prepare_and_submit(struct snd_pcm_substream *substream
 	struct dmaengine_mpcm_runtime_data *prtd = substream_to_prtd(substream);
 	struct snd_pcm_runtime *runtime = substream->runtime;
 	struct dma_async_tx_descriptor *desc = NULL;
-	struct dma_interleaved_template *xt;
 	unsigned long flags = DMA_CTRL_ACK;
 	unsigned int *maps;
 	int offset;
@@ -252,25 +256,28 @@ static int dmaengine_mpcm_prepare_and_submit(struct snd_pcm_substream *substream
 	prtd->pos = 0;
 	offset = 0;
 
-	xt = prtd->xt;
 	maps = prtd->channel_maps;
 	for (i = 0; i < prtd->num_chans; i++) {
 		if (!prtd->chans[i])
 			continue;
 
-		dmaengine_config_interleaved(substream, xt, offset,
-					     samples_to_bytes(runtime, maps[i]),
-					     runtime->period_size,
-					     runtime->buffer_size);
-
-		desc = dmaengine_prep_interleaved_dma(prtd->chans[i], xt,
-						      flags | DMA_PREP_REPEAT);
-
+		/*
+		 * Mainline PL330 lacks prep_interleaved_dma (Rockchip BSP-only
+		 * extension, returns -ENOMEM on official kernels). Use standard
+		 * cyclic DMA on the first active DAI channel instead: playback
+		 * maps to single I2S TX, capture to PDM mic array.
+		 */
+		desc = dmaengine_prep_dma_cyclic(prtd->chans[i],
+			runtime->dma_addr + offset,
+			samples_to_bytes(runtime, maps[i]) * runtime->buffer_size,
+			samples_to_bytes(runtime, maps[i]) * runtime->period_size,
+			snd_pcm_substream_to_dma_direction(substream), flags);
 		if (!desc)
 			return -ENOMEM;
 
 		prtd->cookies[i] = dmaengine_submit(desc);
 		offset += samples_to_bytes(runtime, maps[i]);
+		break;
 	}
 
 	if (desc) {
@@ -286,54 +293,34 @@ static int dmaengine_mpcm_prepare_and_submit(struct snd_pcm_substream *substream
 
 static void mpcm_dma_async_issue_pending(struct dmaengine_mpcm_runtime_data *prtd)
 {
-	int i;
+	int first = mpcm_first_active_chan(prtd);
 
-	if (unlikely(!prtd))
-		return;
-
-	for (i = 0; i < prtd->num_chans; i++) {
-		if (prtd->chans[i])
-			dma_async_issue_pending(prtd->chans[i]);
-	}
+	if (first >= 0)
+		dma_async_issue_pending(prtd->chans[first]);
 }
 
 static void mpcm_dmaengine_resume(struct dmaengine_mpcm_runtime_data *prtd)
 {
-	int i;
+	int first = mpcm_first_active_chan(prtd);
 
-	if (unlikely(!prtd))
-		return;
-
-	for (i = 0; i < prtd->num_chans; i++) {
-		if (prtd->chans[i])
-			dmaengine_resume(prtd->chans[i]);
-	}
+	if (first >= 0)
+		dmaengine_resume(prtd->chans[first]);
 }
 
 static void mpcm_dmaengine_pause(struct dmaengine_mpcm_runtime_data *prtd)
 {
-	int i;
+	int first = mpcm_first_active_chan(prtd);
 
-	if (unlikely(!prtd))
-		return;
-
-	for (i = 0; i < prtd->num_chans; i++) {
-		if (prtd->chans[i])
-			dmaengine_pause(prtd->chans[i]);
-	}
+	if (first >= 0)
+		dmaengine_pause(prtd->chans[first]);
 }
 
 static void mpcm_dmaengine_terminate_all(struct dmaengine_mpcm_runtime_data *prtd)
 {
-	int i;
+	int first = mpcm_first_active_chan(prtd);
 
-	if (unlikely(!prtd))
-		return;
-
-	for (i = 0; i < prtd->num_chans; i++) {
-		if (prtd->chans[i])
-			dmaengine_terminate_all(prtd->chans[i]);
-	}
+	if (first >= 0)
+		dmaengine_terminate_all(prtd->chans[first]);
 }
 
 #ifdef CONFIG_SND_SOC_ROCKCHIP_VAD
