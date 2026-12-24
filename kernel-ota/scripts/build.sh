@@ -114,7 +114,16 @@ cp "$SRC/vendor-rebuild/inc/internal/opp/opp.h" "$WORK/dmc-root/drivers/opp/opp.
 cp "$SRC/vendor-rebuild/inc/internal/clk/clk.h" "$WORK/dmc-root/drivers/clk/rockchip/clk.h"
 cp "$SRC/vendor-rebuild/inc/internal/gpu/drm/rockchip/rockchip_drm_drv.h" "$WORK/dmc-root/drivers/gpu/drm/rockchip/rockchip_drm_drv.h"
 D="$WORK/dmc-root/drivers/devfreq"
-printf "0x00000000\trockchip_init_opp_table\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\trockchip_opp_dvfs_lock\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\trockchip_opp_dvfs_unlock\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n0x00000000\tsip_smc_dram\trockchip_sip\tEXPORT_SYMBOL_GPL\t\n0x00000000\tsip_smc_request_share_mem\trockchip_sip\tEXPORT_SYMBOL_GPL\t\n" > "$WORK/opp.symvers"
+# Official rockchip_opp_select.ko exports (T) + SIP symbols for DMC (CONFIG_MODVERSIONS is off).
+for _s in rockchip_adjust_opp_table rockchip_get_opp_data rockchip_get_read_margin \
+    rockchip_init_opp_info rockchip_init_opp_table rockchip_nvmem_cell_read_u16 \
+    rockchip_nvmem_cell_read_u8 rockchip_of_get_leakage rockchip_opp_check_rate_volt \
+    rockchip_opp_config_clks rockchip_opp_config_regulators rockchip_opp_dvfs_lock \
+    rockchip_opp_dvfs_unlock rockchip_opp_set_low_length rockchip_set_intermediate_rate \
+    rockchip_set_read_margin rockchip_uninit_opp_info rockchip_uninit_opp_table; do
+    printf "0x00000000\t%s\trockchip_opp_select\tEXPORT_SYMBOL_GPL\t\n" "$_s"
+done > "$WORK/opp.symvers"
+printf "0x00000000\tsip_smc_dram\trockchip_sip\tEXPORT_SYMBOL_GPL\t\n0x00000000\tsip_smc_request_share_mem\trockchip_sip\tEXPORT_SYMBOL_GPL\t\n" >> "$WORK/opp.symvers"
 DMC_KCF="$INC -I$WORK/dmc-root/inc -include $SRC/vendor-rebuild/inc/soc/rockchip/rockchip_sip.h -DMODULE -DCONFIG_ARM_ROCKCHIP_DMC_DEVFREQ_MODULE=1 -DCONFIG_ROCKCHIP_SIP=1"
 printf 'obj-m := rockchip_dmc_bsp.o rockchip_dmc_common.o\n' > "$D/Makefile"
 make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" clean >/dev/null 2>&1 || true
@@ -133,9 +142,12 @@ printf "0x00000000\trockchip_monitor_check_rate_volt\trockchip_system_monitor\tE
 make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" clean >/dev/null 2>&1 || true
 mkdir -p "$WORK/rknpu-root/inc" "$WORK/rknpu-root/drivers/devfreq"
 cp "$SRC/vendor-rebuild/inc/internal/governor.h" "$WORK/rknpu-root/drivers/devfreq/governor.h"
+# CONFIG_ARM_ROCKCHIP_DMC_DEVFREQ_MODULE=1 is required so rockchip_opp_select.h
+# (line 152 IS_REACHABLE guard) exposes real rockchip_init_opp_table declarations
+# instead of static inline stubs returning -EOPNOTSUPP (-22).
 make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" \
-    KCFLAGS="$INC -I$WORK/rknpu-root/inc -DCONFIG_ROCKCHIP_SYSTEM_MONITOR_MODULE=1 -DCONFIG_ROCKCHIP_RKNPU_DRM_GEM=1 -Wno-error" \
-    KBUILD_EXTRA_SYMBOLS="$D/monitor.symvers" modules
+    KCFLAGS="$INC -I$WORK/rknpu-root/inc -DCONFIG_ROCKCHIP_SYSTEM_MONITOR_MODULE=1 -DCONFIG_ROCKCHIP_RKNPU_DRM_GEM=1 -DCONFIG_ARM_ROCKCHIP_DMC_DEVFREQ_MODULE=1 -Wno-error" \
+    KBUILD_EXTRA_SYMBOLS="$WORK/opp.symvers $D/monitor.symvers" modules
 install_ko "$D" rknpu.ko updates/trim/rk_vcodec/rknpu.ko
 
 echo "== 8. rc-gm800 =="
