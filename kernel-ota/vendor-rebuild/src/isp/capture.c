@@ -1907,9 +1907,13 @@ static void rkisp_stream_fast(struct work_struct *work)
 
 void rkisp_unregister_stream_vdev(struct rkisp_stream *stream)
 {
+	struct video_device *vdev = &stream->vnode.vdev;
+
 	tasklet_kill(&stream->buf_done_tasklet);
-	media_entity_cleanup(&stream->vnode.vdev.entity);
-	video_unregister_device(&stream->vnode.vdev);
+	if (!video_is_registered(vdev))
+		return;
+	media_entity_cleanup(&vdev->entity);
+	video_unregister_device(vdev);
 }
 
 int rkisp_register_stream_vdev(struct rkisp_stream *stream)
@@ -1923,6 +1927,25 @@ int rkisp_register_stream_vdev(struct rkisp_stream *stream)
 
 	mutex_init(&stream->apilock);
 	node = vdev_to_node(vdev);
+
+	/* GM800: keep raw-write (DMATX) and iqtool (VIR) streams internal only so
+	 * standard V4L2 enumeration only sees mainpath/selfpath and never opens
+	 * raw capture nodes that crash or confuse applications.
+	 */
+	if (stream->id != RKISP_STREAM_MP && stream->id != RKISP_STREAM_SP) {
+		if (stream->id == RKISP_STREAM_DMATX0 ||
+		    stream->id == RKISP_STREAM_DMATX2 ||
+		    stream->id == RKISP_STREAM_DMATX3) {
+			pad = stream->id;
+			dev->csi_dev.sink[pad - 1].linked = true;
+			dev->csi_dev.sink[pad - 1].index = BIT(pad - 1);
+		}
+		INIT_LIST_HEAD(&stream->buf_done_list);
+		tasklet_init(&stream->buf_done_tasklet,
+			     rkisp_buf_done_task, (unsigned long)stream);
+		tasklet_disable(&stream->buf_done_tasklet);
+		return 0;
+	}
 
 	vdev->ioctl_ops = &rkisp_v4l2_ioctl_ops;
 	vdev->release = video_device_release_empty;

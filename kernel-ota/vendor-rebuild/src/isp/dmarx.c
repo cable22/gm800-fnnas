@@ -1164,6 +1164,8 @@ static const struct v4l2_ioctl_ops rkisp_dmarx_ioctl = {
 
 static void rkisp_unregister_dmarx_video(struct rkisp_stream *stream)
 {
+	if (!video_is_registered(&stream->vnode.vdev))
+		return;
 	media_entity_cleanup(&stream->vnode.vdev.entity);
 	video_unregister_device(&stream->vnode.vdev);
 }
@@ -1301,6 +1303,13 @@ static int dmarx_init(struct rkisp_device *dev, u32 id)
 		v4l2_err(&dev->v4l2_dev, "Invalid dmarx\n");
 		return -EINVAL;
 	}
+	/* GM800: hide raw-readback (RAWRD) nodes from userspace camera lists;
+	 * keep internal stream structures initialized above.
+	 */
+	if (id == RKISP_STREAM_RAWRD0 || id == RKISP_STREAM_RAWRD1 ||
+	    id == RKISP_STREAM_RAWRD2)
+		return 0;
+
 	ret = rkisp_register_dmarx_video(stream);
 	if (ret < 0)
 		return ret;

@@ -49,6 +49,7 @@
 #include "common.h"
 #include "isp_vicap.h"
 #include "regs.h"
+extern int gm800_awb_r, gm800_awb_b;
 #include "rkisp_tb_helper.h"
 #include "isp_params_v35.h"
 
@@ -2193,6 +2194,24 @@ static int rkisp_config_isp(struct rkisp_device *dev)
 		rkisp_params_first_cfg(&dev->params_vdev, in_fmt,
 				       dev->isp_sdev.quantization);
 		rkisp_stats_first_ddr_config(&dev->stats_vdev);
+		/* GM800: no rkaiq 3A server opens params vdev on stock fnOS, so
+		 * apply calibrated static AWB via driver cache on every stream-on.
+		 */
+		if (gm800_awb_r > 0 && gm800_awb_b > 0) {
+			u32 g = 0x01000100;
+			u32 rb = ((u32)gm800_awb_b << 16) | (u32)gm800_awb_r;
+
+			rkisp_write(dev, 0x538, g, false);
+			rkisp_write(dev, 0x53c, rb, false);
+			rkisp_write(dev, 0x540, g, false);
+			rkisp_write(dev, 0x544, rb, false);
+			rkisp_write(dev, 0x548, g, false);
+			rkisp_write(dev, 0x54c, rb, false);
+			rkisp_unite_set_bits(dev, CIF_ISP_CTRL, 0,
+					     CIF_ISP_CTRL_ISP_AWB_ENA, false);
+			dev_info(dev->dev, "GM800 static AWB applied: r=%d b=%d\n",
+				 gm800_awb_r, gm800_awb_b);
+		}
 	}
 	if (!dev->hw_dev->is_single && atomic_read(&dev->hw_dev->refcnt) <= 1) {
 		rkisp_update_regs(dev, CIF_ISP_ACQ_H_OFFS, CIF_ISP_ACQ_V_SIZE);

@@ -7,10 +7,22 @@
 #include <media/videobuf2-vmalloc.h>	/* for ISP params */
 #include <linux/rk-preisp.h>
 #include <linux/slab.h>
+#include <linux/module.h>
 #include "dev.h"
 #include "regs.h"
 #include "regs_v2x.h"
 #include "isp_params_v21.h"
+
+/* GM800: no rkaiq 3A server / IQ file on stock fnOS, so white balance stays
+ * disabled by default and images look heavily green. Allow static calibrated
+ * AWB gains via module params awb_r / awb_b (256 = 1.0x, 0 disables).
+ */
+int gm800_awb_r = 420;
+module_param_named(awb_r, gm800_awb_r, int, 0644);
+MODULE_PARM_DESC(awb_r, "GM800 static AWB red gain (256=1.0x, 0=disable AWB)");
+int gm800_awb_b = 555;
+module_param_named(awb_b, gm800_awb_b, int, 0644);
+MODULE_PARM_DESC(awb_b, "GM800 static AWB blue gain (256=1.0x, 0=disable AWB)");
 
 #define ISP2X_PACK_4BYTE(a, b, c, d)	\
 	(((a) & 0xFF) << 0 | ((b) & 0xFF) << 8 | \
