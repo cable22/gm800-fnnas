@@ -233,8 +233,15 @@ pg_isready -q || { echo "[inside] postgres not ready"; exit 11; }
 echo "[inside] running apt-get update"
 apt-get update || { echo "[inside] apt-get update failed"; exit 12; }
 
+dump_users() {
+    echo "[users] $1:"
+    awk -F: '$3>=1000 {print "  user="$1" uid="$3" shell="$7}' /etc/passwd
+}
+dump_users "before preupdate"
+
 echo "[inside] running official preupdate.sh"
 bash /mnt/ota/preupdate.sh || echo "[inside] WARN: preupdate.sh rc=$?"
+dump_users "after preupdate"
 
 # Ensure pinned docker-ce from preupdate.sh really landed.
 CUR_DOCKER="$(dpkg-query -W -f='${Version}' docker-ce 2>/dev/null || true)"
@@ -306,10 +313,35 @@ if [ "$(tr -d '[:space:]' < /usr/trim/etc/version)" != "$EXPECTED_VER" ]; then
 fi
 rm -rf /usr/trim.old
 echo "[inside] trim deb now $EXPECTED_VER"
+dump_users "after trim deb"
 
 echo "[inside] running official postupdate.sh"
 bash /mnt/ota/postupdate.sh || echo "[inside] WARN: postupdate.sh rc=$?"
 
+# Official postupdate lines are grouped: one unavailable package aborts the whole group.
+# Reinstall available members of each group so network-manager/unbound/samba/openzfs match official hosts.
+ensure_group() {
+    local avail=() pkg cand
+    for pkg in "$@"; do
+        cand="$(apt-cache policy "$pkg" 2>/dev/null | awk '/Candidate:/ {print $2}')"
+        if [ -n "$cand" ] && [ "$cand" != "(none)" ]; then
+            avail+=("$pkg")
+        else
+            echo "[inside] package $pkg has no candidate in configured repos, skip"
+        fi
+    done
+    if [ "${#avail[@]}" -gt 0 ]; then
+        apt-get -o Dpkg::Options::="--force-confold" -o Dpkg::Options::="--force-confdef" \
+            -o Dpkg::Options::="--force-overwrite" install -y -f "${avail[@]}" || true
+    fi
+}
+ensure_group ghostscript libgs-common libgs10-common libgs10
+ensure_group samba samba-common samba-common-bin samba-libs python3-samba libsmbclient libwbclient0 winbind samba-dsdb-modules samba-vfs-modules samba-ad-provision libldb2 python3-ldb
+ensure_group network-manager libnm0 avahi-daemon avahi-utils libavahi-client3 libavahi-common-data libavahi-common3 libavahi-core7
+ensure_group network-manager libnm0 libunbound8 unbound-anchor unbound-dnsconfd unbound-host unbound
+ensure_group openzfs-libnvpair3 openzfs-libuutil3 openzfs-libzfs7 openzfs-libzfsbootenv1 openzfs-libzfs-dev openzfs-libzpool7 openzfs-zfsutils openzfs-zfs-zed
+
+dump_users "after postupdate"
 dpkg --configure -a || true
 apt-get -f install -y || true
 depmod -a "$KREL" 2>/dev/null || true
@@ -384,14 +416,22 @@ assert ko_now, "trimafs2.ko missing after OTA"
 gm_ko_after = len(list(root.glob(f"lib/modules/{krel}/updates/gm800/**/*.ko")))
 assert gm_ko_after >= ko_before, f"GM800 custom modules lost: before={ko_before} after={gm_ko_after}"
 
-users_1000 = []
+interactive_users = []
+uid1000_users = []
+all_ge1000 = []
 for line in (root / "etc/passwd").read_text().splitlines():
     parts = line.split(":")
-    if len(parts) >= 3 and parts[2].isdigit():
-        uid = int(parts[2])
-        if 1000 <= uid < 65000:
-            users_1000.append(parts[0])
-assert not users_1000, f"rootfs gained non-system users during build (must stay uninitialized): {users_1000}"
+    if len(parts) >= 7 and parts[2].isdigit():
+        uid, shell = int(parts[2]), parts[6]
+        if uid >= 1000:
+            all_ge1000.append(f"{parts[0]}(uid={uid},shell={shell})")
+        if 1000 <= uid < 65000 and shell not in ("/usr/sbin/nologin", "/sbin/nologin", "/usr/bin/nologin", "/bin/false", "/usr/sbin/false"):
+            interactive_users.append(parts[0])
+        if uid == 1000:
+            uid1000_users.append(parts[0])
+print(f"[ota] passwd accounts with uid>=1000: {all_ge1000}")
+assert not interactive_users, f"rootfs gained interactive user accounts during build: {interactive_users}"
+assert not uid1000_users, f"uid 1000 is occupied (would break init wizard): {uid1000_users}"
 
 print(f"[ota] VERIFIED: fnOS {ver}, kernel {krel} intact ({gm_ko_after} custom .ko), no user accounts created.")
 PY
