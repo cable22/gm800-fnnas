@@ -325,6 +325,110 @@ if [[ -n "$OFFICIAL_DEB_DIR" ]]; then
   echo "gslx6801-ts" > "$RUN/p2/etc/modules-load.d/gslx6801-ts.conf"
   [[ -f "$RUN/p2/etc/ophub-release" ]] && \
     sed -i "s|^KERNEL_VERSION=.*|KERNEL_VERSION='$KERNEL_RELEASE'|" "$RUN/p2/etc/ophub-release"
+
+  # Register the official kernel debs in the rootfs dpkg database offline.
+  # Extracting only vmlinuz/.ko leaves dpkg without linux-image-$KERNEL_RELEASE;
+  # official liveupdate then aborts mid-upgrade on dependency checks.
+  log "Register official kernel packages in rootfs dpkg database"
+  REG_DEBS=()
+  for d in "$OFFICIAL_DEB_DIR"/*.deb; do
+    [[ -f "$d" ]] || continue
+    case "$(dpkg-deb -f "$d" Package 2>/dev/null || true)" in
+      "linux-image-$KERNEL_RELEASE"|"linux-modules-trim-$KERNEL_RELEASE")
+        REG_DEBS+=("$d") ;;
+      linux-modules-trim-extra)
+        if [[ "$(dpkg-deb -f "$d" Version)" == "$KERNEL_RELEASE"* || "$d" == *"$KERNEL_RELEASE"* ]]; then
+          REG_DEBS+=("$d")
+        fi ;;
+    esac
+  done
+  [[ ${#REG_DEBS[@]} -gt 0 ]] || die "no matching official kernel debs to register"
+
+  python3 - "$RUN/p2" "${REG_DEBS[@]}" <<'PY'
+import io
+import subprocess
+import sys
+import tarfile
+from pathlib import Path
+
+root = Path(sys.argv[1])
+dpkg_dir = root / "var/lib/dpkg"
+info_dir = dpkg_dir / "info"
+status_path = dpkg_dir / "status"
+if not status_path.is_file():
+    raise SystemExit(f"rootfs dpkg status not found: {status_path}")
+info_dir.mkdir(parents=True, exist_ok=True)
+
+def parse_paragraphs(text):
+    blocks, cur = [], []
+    for line in text.splitlines():
+        if line.strip() == "":
+            if cur:
+                blocks.append("\n".join(cur) + "\n\n")
+                cur = []
+        else:
+            cur.append(line)
+    if cur:
+        blocks.append("\n".join(cur) + "\n\n")
+    return blocks
+
+def block_pkg(block):
+    for line in block.splitlines():
+        if line.startswith("Package:"):
+            return line.split(":", 1)[1].strip()
+    return None
+
+blocks = parse_paragraphs(status_path.read_text(encoding="utf-8"))
+
+for deb in sys.argv[2:]:
+    ctrl = subprocess.check_output(["dpkg-deb", "-f", deb], text=True)
+    fields = []
+    pkg = None
+    for line in ctrl.splitlines():
+        if line.startswith("Package:"):
+            pkg = line.split(":", 1)[1].strip()
+        if line.startswith("Status:"):
+            continue
+        fields.append(line)
+        if line.startswith("Package:"):
+            fields.append("Status: install ok installed")
+    if not pkg:
+        raise SystemExit(f"missing Package field in {deb}")
+    blocks = [b for b in blocks if block_pkg(b) != pkg]
+    blocks.append("\n".join(fields) + "\n\n")
+
+    # native arm64 dpkg uses <pkg>.list and <pkg>.md5sums (no :arm64 suffix)
+    for old in info_dir.glob(f"{pkg}*.list"):
+        old.unlink()
+    for old in info_dir.glob(f"{pkg}*.md5sums"):
+        old.unlink()
+
+    paths = []
+    raw_fsys = subprocess.check_output(["dpkg-deb", "--fsys-tarfile", deb])
+    with tarfile.open(fileobj=io.BytesIO(raw_fsys)) as tf:
+        for m in tf:
+            if m.isdir():
+                continue
+            name = m.name
+            while name.startswith("./"):
+                name = name[2:]
+            if name and not name.startswith("/"):
+                paths.append("/" + name)
+    (info_dir / f"{pkg}.list").write_text("\n".join(sorted(set(paths))) + "\n", encoding="utf-8")
+
+    raw_ctrl = subprocess.check_output(["dpkg-deb", "--ctrl-tarfile", deb])
+    md5s = b""
+    with tarfile.open(fileobj=io.BytesIO(raw_ctrl)) as tf:
+        for m in tf:
+            if m.name.lstrip("./") == "md5sums":
+                md5s = tf.extractfile(m).read()
+                break
+    if md5s:
+        (info_dir / f"{pkg}.md5sums").write_bytes(md5s)
+    print(f"registered dpkg package: {pkg} ({len(set(paths))} paths)")
+
+status_path.write_text("".join(blocks), encoding="utf-8")
+PY
 fi
 
 if [[ -d "$REPO/adaptation/board-overlay" ]]; then
@@ -447,6 +551,35 @@ AICSVC_EOF
   # Do NOT force-enable ssh.service here (official fnOS leaves SSH off until enabled
   # in the Web UI). Remove any inherited ssh enablement so official default is kept.
   rm -f "$WANTSDIR/ssh.service" "$RUN/p2/etc/systemd/system/sshd.service"
+
+  # Base start_service.sh unconditionally runs '/etc/init.d/ssh restart' at boot,
+  # bypassing the official Web UI SSH switch (leaves sshd listening despite disabled).
+  # Strip only that block so official SshMgr / Web UI remains the sole controller.
+  if [[ -f "$RUN/p2/etc/custom_service/start_service.sh" ]]; then
+    python3 - "$RUN/p2/etc/custom_service/start_service.sh" <<'PY'
+from pathlib import Path
+import sys
+p = Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+block = (
+    "# Restart SSH service\n"
+    "mkdir -p -m0755 /var/run/sshd >/dev/null 2>&1 || true\n"
+    "if [[ -f \"/etc/init.d/ssh\" ]]; then\n"
+    "    (sleep 5 && /etc/init.d/ssh restart >/dev/null 2>&1) &\n"
+    "    log_message \"SSH service restart scheduled.\"\n"
+    "fi\n"
+)
+if block in s:
+    p.write_text(s.replace(block, ""), encoding="utf-8")
+    print("removed unconditional ssh restart from start_service.sh")
+PY
+  fi
+
+  # docker.service (fnOS override) uses -H unix:///var/run/docker.sock rather than
+  # -H fd://. Keeping docker.socket active creates a second listener on the same
+  # path and hangs first-boot dockerd until TimeoutStartSec. docker.service manages
+  # its own socket once docker.socket is disabled and not wanted by sockets.target.
+  rm -f "$RUN/p2/etc/systemd/system/sockets.target.wants/docker.socket"
   if [[ -f "$RUN/p2/etc/systemd/system/phy-led.service" ]]; then
     ln -sfn "/etc/systemd/system/phy-led.service" "$WANTSDIR/phy-led.service"
   fi
