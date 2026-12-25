@@ -1085,6 +1085,18 @@ static int rkisp_enum_input(struct file *file, void *priv,
 	return 0;
 }
 
+/* GM800: ffmpeg 8.x treats missing VIDIOC_G_INPUT (-ENOTTY) as a fatal open error. */
+static int rkisp_g_input(struct file *file, void *priv, unsigned int *i)
+{
+	*i = 0;
+	return 0;
+}
+
+static int rkisp_s_input(struct file *file, void *priv, unsigned int i)
+{
+	return i ? -EINVAL : 0;
+}
+
 static int rkisp_try_fmt_vid_cap_mplane(struct file *file, void *fh,
 					 struct v4l2_format *f)
 {
@@ -1762,6 +1774,39 @@ static int rkisp_querycap(struct file *file, void *priv,
 	return 0;
 }
 
+/* GM800: standard G_PARM/S_PARM so ffmpeg/libv4l2 know frame timing */
+static int rkisp_g_parm(struct file *file, void *fh, struct v4l2_streamparm *a)
+{
+	struct rkisp_stream *stream = video_drvdata(file);
+	struct rkisp_device *dev = stream->ispdev;
+	struct rkisp_sensor_info *sensor = dev->active_sensor;
+	struct v4l2_subdev_frame_interval fi = { .interval = { 1, 30 } };
+
+	a->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	memset(&a->parm, 0, sizeof(a->parm));
+	if (sensor)
+		v4l2_subdev_call_state_active(sensor->sd, pad, get_frame_interval, &fi);
+	if (!fi.interval.numerator || !fi.interval.denominator) {
+		fi.interval.numerator = 1;
+		fi.interval.denominator = 30;
+	}
+	a->parm.capture.timeperframe = fi.interval;
+	a->parm.capture.readbuffers = 2;
+	return 0;
+}
+
+static int rkisp_s_parm(struct file *file, void *fh, struct v4l2_streamparm *a)
+{
+	a->type = V4L2_BUF_TYPE_VIDEO_CAPTURE_MPLANE;
+	if (!a->parm.capture.timeperframe.numerator ||
+	    !a->parm.capture.timeperframe.denominator) {
+		a->parm.capture.timeperframe.numerator = 1;
+		a->parm.capture.timeperframe.denominator = 30;
+	}
+	a->parm.capture.readbuffers = 2;
+	return 0;
+}
+
 static const struct v4l2_ioctl_ops rkisp_v4l2_ioctl_ops = {
 	.vidioc_reqbufs = vb2_ioctl_reqbufs,
 	.vidioc_querybuf = vb2_ioctl_querybuf,
@@ -1773,6 +1818,10 @@ static const struct v4l2_ioctl_ops rkisp_v4l2_ioctl_ops = {
 	.vidioc_streamon = vb2_ioctl_streamon,
 	.vidioc_streamoff = vb2_ioctl_streamoff,
 	.vidioc_enum_input = rkisp_enum_input,
+	.vidioc_g_input = rkisp_g_input,
+	.vidioc_s_input = rkisp_s_input,
+	.vidioc_g_parm = rkisp_g_parm,
+	.vidioc_s_parm = rkisp_s_parm,
 	.vidioc_try_fmt_vid_cap_mplane = rkisp_try_fmt_vid_cap_mplane,
 	.vidioc_enum_fmt_vid_cap = rkisp_enum_fmt_vid_cap_mplane,
 	.vidioc_s_fmt_vid_cap_mplane = rkisp_s_fmt_vid_cap_mplane,

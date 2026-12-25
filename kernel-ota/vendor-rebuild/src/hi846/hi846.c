@@ -14,6 +14,7 @@
 #include <media/v4l2-ctrls.h>
 #include <media/v4l2-device.h>
 #include <media/v4l2-fwnode.h>
+#include <media/v4l2-mediabus.h>
 
 #define HI846_MEDIA_BUS_FORMAT		MEDIA_BUS_FMT_SGBRG10_1X10
 #define HI846_RGB_DEPTH			10
@@ -958,6 +959,81 @@ static const struct hi846_reg mode_1280x720_mipi_4lane[] = {
 	{HI846_REG_TG_ENABLE,			0x0100},
 };
 
+/* ==========================================================================
+ * 3264x2448 全分辨率（800 万像素）寄存器表
+ *
+ * 来源：`rockchip-linux/kernel` 分支 `develop-4.19` 的 `drivers/media/i2c/
+ * hynix_hi846.c` 中的 `hi846_3264x2448_regs_2lane[]`（注意文件名带 `hynix_`
+ * 前缀，叫 `hi846.c` 的那个是 mainline 版，没有全分辨率模式）。
+ *
+ * 为什么需要单独一张表：原厂 sensor 原生**只有 3264x2448 这一个模式**
+ * （hts=0x0ED8=3800、vts=0x09DE=2526、30fps），安卓对外提供的 8 档分辨率
+ * （3264x2448…176x144）全部是 ISP 缩放出来的。而 mainline 驱动走的是另一条
+ * 路线：640x480 / 1280x720 / 1632x1224 都是 sensor 内部 binning + 降频模式。
+ * 所以两边的寄存器表不能混用，必须把原厂这张搬过来。
+ *
+ * 这两边 `struct hi846_reg` 布局完全一致（`{u16 address; u16 val;}`），
+ * 所以表可以逐条直搬，只需要改名字。末尾的 `{REG_NULL, 0x00}` 是原厂
+ * 满志，mainline 用 `.num_of_regs` 计长度，不需要它，已去掉。
+ * ========================================================================== */
+static const struct hi846_reg mode_3264x2448_config[] = {
+        {0x0a00, 0x0000},
+        {0x002e, 0x1111},
+        {0x0032, 0x1111},
+        {0x0026, 0x0040},
+        {0x002c, 0x09cf},
+        {0x005c, 0x2101},
+        {0x0006, 0x09bc},
+        {0x0008, 0x0ed8},
+        {0x000c, 0x0022},
+        {0x0a22, 0x0000},
+        {0x0a24, 0x0000},
+        {0x0804, 0x0000},
+        {0x0a12, 0x0cc0},
+        {0x0a14, 0x0990},
+        {0x0074, 0x09b6},
+        {0x0a04, 0x014a},
+        {0x0418, 0x0000},
+        {0x0b02, 0xe04d},
+        {0x0b10, 0x6821},
+        {0x0b12, 0x0120},
+        {0x0b14, 0x0001},
+        {0x2008, 0x38fd},
+        {0x326e, 0x0000},
+};
+
+/* MIPI/PLL 段必须单独成表。
+ *
+ * 原因（实测踩到）：`hi846_set_format()` 对 2 lane 的校验是
+ *     if (!cur_mode->reg_list_2lane.num_of_regs) return -EINVAL;
+ * 把 MIPI 段留在 `reg_list_config` 里会让 `reg_list_2lane.num_of_regs == 0`，
+ * set_format 直接返回 -EINVAL，`cur_mode` 于是停在 640x480，ISP 只能把
+ * 640x480 上采样到请求的尺寸 —— 看上去像 3264x2448，实际上是插值出来的，
+ * 而且 640x480 模式是**裁切窗口**（X_START=0x58、Y 0x148..0x8c7，约
+ * 2560x1919），所以视场只有全阵列的 78%。表现为“焦距不对 / 视场偏小”。
+ *
+ * 直观证据：streaming 中读 0x0a12/0x0a13 = 0x02 0x80 = 640、
+ * 0x0a14/0x0a15 = 0x01 0xe0 = 480。
+ */
+static const struct hi846_reg mode_3264x2448_mipi_2lane[] = {
+        {0x0900, 0x0320},
+        {0x0902, 0xc31a},
+        {0x0914, 0xc109},
+        {0x0916, 0x061a},
+        {0x0918, 0x0306},
+        {0x091a, 0x0b09},
+        {0x091c, 0x0c07},
+        {0x091e, 0x0a00},
+        {0x090c, 0x042a},
+        {0x090e, 0x006b},
+        {0x0954, 0x0089},
+        {0x0956, 0x0000},
+        {0x0958, 0xca00},
+        {0x095a, 0x9240},
+        {0x0f2a, 0x0024},
+        {0x004c, 0x0100},
+};
+
 static const struct hi846_reg mode_1632x1224_config[] = {
 	{HI846_REG_MODE_SELECT,			0x0000},
 	{HI846_REG_Y_ODD_INC_FOBP,		0x3311},
@@ -1042,9 +1118,13 @@ static const char * const hi846_test_pattern_menu[] = {
 
 #define FREQ_INDEX_640	0
 #define FREQ_INDEX_1280	1
+/* 3264x2448 全分辨率：原厂 4.19 驱动的模式表注释写的是
+ * 「MIPI 2lane 1440Mbps」，即 data rate 1440Mbps/lane ⇒ link freq = 720MHz。 */
+#define FREQ_INDEX_3264	2
 static const s64 hi846_link_freqs[] = {
 	[FREQ_INDEX_640] = 80000000,
 	[FREQ_INDEX_1280] = 200000000,
+	[FREQ_INDEX_3264] = 720000000,
 };
 
 static const struct hi846_reg_list hi846_init_regs_list_2lane = {
@@ -1133,6 +1213,31 @@ static const struct hi846_mode supported_modes[] = {
 			.top = 0x0,
 			.width = 1632 * 2,
 			.height = 1224 * 2,
+		},
+	},
+	/* 全分辨率。crop 就是感光阵列本身（3264x2448），不是 2 倍。
+	 * reg_list_2lane/4lane 留空：原厂那张表已经把 PLL 与 MIPI
+	 * 配置（0x0900..0x095a、0x0f2a、0x004c）全包含在 config 里了。 */
+	{
+		.width = 3264,
+		.height = 2448,
+		.link_freq_index = FREQ_INDEX_3264,
+		.fps = 30,
+		.frame_len = 2526,
+		.llp = HI846_LINE_LENGTH,
+		.reg_list_config = {
+			.num_of_regs = ARRAY_SIZE(mode_3264x2448_config),
+			.regs = mode_3264x2448_config,
+		},
+		.reg_list_2lane = {
+			.num_of_regs = ARRAY_SIZE(mode_3264x2448_mipi_2lane),
+			.regs = mode_3264x2448_mipi_2lane,
+		},
+		.crop = {
+			.left = 0x0,
+			.top = 0x0,
+			.width = 3264,
+			.height = 2448,
 		},
 	}
 };
@@ -1356,6 +1461,27 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
 	ret = pm_runtime_get_if_in_use(&client->dev);
 	if (!ret || ret == -EAGAIN)
 		return 0;
+	/* 🔴 GM800 2026-10-31：pm_runtime_get_if_in_use() 成功时返回 **1**，
+	 * 不是 0。这个 1 会一路留到函数末尾被当成“返回值”交出去，而
+	 * __v4l2_ctrl_handler_setup()（v4l2-ctrls-core.c:2484 附近）是：
+	 *
+	 *     ret = call_op(master, s_ctrl);
+	 *     if (ret)
+	 *             break;
+	 *
+	 * 也就是说：只要有一个 ctrl 的 s_ctrl 返回非 0，**排在它之后的
+	 * 所有 ctrl 都不再下发**。而 ctrl 是按 id 升序回调的，
+	 * V4L2_CID_EXPOSURE(0x00980911) 排在最前，于是曝光这一个 ctrl
+	 * 返回 1 就把 VBLANK / ANALOGUE_GAIN / DIGITAL_GAIN /
+	 * TEST_PATTERN 全部挡掉了。
+	 *
+	 * 实测证据（streaming 中绕开驱动用 i2c-dev 直接回读）：
+	 *   0x0074 = 0x09   ← 仍是 init 表的 0x09d8 高字节，曝光没被写
+	 *   0x0076 = 0x00   ← 模拟增益没被写
+	 *   0x020a = 0x00   ← 即使 S_CTRL 报过 test_pattern=1 ok
+	 * 而 dmesg 每次 start_streaming 都打 `step5 ctrl_handler_setup ret=1`。
+	 * S_CTRL 返回成功只说明“值存进了 ctrl handler”，不代表写过 I2C。 */
+	ret = 0;
 
 	switch (ctrl->id) {
 	case V4L2_CID_ANALOGUE_GAIN:
@@ -1396,7 +1522,12 @@ static int hi846_set_ctrl(struct v4l2_ctrl *ctrl)
 		break;
 
 	default:
-		ret = -EINVAL;
+		/* 未处理的 ctrl（典型是 V4L2_CID_PIXEL_RATE，它注册时没带
+		 * READ_ONLY 标志，所以躲不过上面那层过滤）不下发寄存器是
+		 * 正确的，但**不能返回 -EINVAL** —— 那同样会让
+		 * __v4l2_ctrl_handler_setup() 中断，把排在它后面的
+		 * DIGITAL_GAIN / TEST_PATTERN 一起废掉。 */
+		ret = 0;
 		break;
 	}
 
@@ -1456,10 +1587,10 @@ static int hi846_init_controls(struct hi846 *hi846)
 
 	v4l2_ctrl_new_std(ctrl_hdlr, &hi846_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
 			  HI846_ANAL_GAIN_MIN, HI846_ANAL_GAIN_MAX,
-			  HI846_ANAL_GAIN_STEP, HI846_ANAL_GAIN_MIN);
+			  HI846_ANAL_GAIN_STEP, HI846_ANAL_GAIN_MAX); /* GM800_CAMERA_618: usable default without AE. */
 	v4l2_ctrl_new_std(ctrl_hdlr, &hi846_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
 			  HI846_DGTL_GAIN_MIN, HI846_DGTL_GAIN_MAX,
-			  HI846_DGTL_GAIN_STEP, HI846_DGTL_GAIN_DEFAULT);
+			  HI846_DGTL_GAIN_STEP, HI846_DGTL_GAIN_MAX); /* GM800_CAMERA_618: usable default without AE. */
 	exposure_max = hi846->cur_mode->frame_len - HI846_EXPOSURE_MAX_MARGIN;
 	hi846->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &hi846_ctrl_ops,
 					    V4L2_CID_EXPOSURE,
@@ -1529,65 +1660,70 @@ static int hi846_start_streaming(struct hi846 *hi846)
 {
 	struct i2c_client *client = v4l2_get_subdevdata(&hi846->sd);
 	int ret = 0;
-	u8 val;
+	u8 val = 0xee;
+
+	dev_info(&client->dev,
+		 "[GM800] start_streaming: mode=%dx%d fps=%d lanes=%d cfg_regs=%d lane_regs=%d\n",
+		 hi846->cur_mode->width, hi846->cur_mode->height,
+		 hi846->cur_mode->fps, hi846->nr_lanes,
+		 hi846->cur_mode->reg_list_config.num_of_regs,
+		 hi846->nr_lanes == 2 ?
+			hi846->cur_mode->reg_list_2lane.num_of_regs :
+			hi846->cur_mode->reg_list_4lane.num_of_regs);
 
 	if (hi846->nr_lanes == 2)
 		ret = hi846_write_reg_list(hi846, &hi846_init_regs_list_2lane);
 	else
 		ret = hi846_write_reg_list(hi846, &hi846_init_regs_list_4lane);
-	if (ret) {
-		dev_err(&client->dev, "failed to set plls: %d\n", ret);
+	dev_info(&client->dev, "[GM800] step1 init_regs ret=%d (2lane_list=%d 4lane_list=%d)\n",
+		 ret, hi846_init_regs_list_2lane.num_of_regs,
+		 hi846_init_regs_list_4lane.num_of_regs);
+	if (ret)
 		return ret;
-	}
 
 	ret = hi846_write_reg_list(hi846, &hi846->cur_mode->reg_list_config);
-	if (ret) {
-		dev_err(&client->dev, "failed to set mode: %d\n", ret);
+	dev_info(&client->dev, "[GM800] step2 mode_config ret=%d\n", ret);
+	if (ret)
 		return ret;
-	}
 
 	if (hi846->nr_lanes == 2)
-		ret = hi846_write_reg_list(hi846,
-					   &hi846->cur_mode->reg_list_2lane);
+		ret = hi846_write_reg_list(hi846, &hi846->cur_mode->reg_list_2lane);
 	else
-		ret = hi846_write_reg_list(hi846,
-					   &hi846->cur_mode->reg_list_4lane);
-	if (ret) {
-		dev_err(&client->dev, "failed to set mipi mode: %d\n", ret);
+		ret = hi846_write_reg_list(hi846, &hi846->cur_mode->reg_list_4lane);
+	dev_info(&client->dev, "[GM800] step3 mipi_lane ret=%d\n", ret);
+	if (ret)
 		return ret;
-	}
 
 	hi846_set_video_mode(hi846, hi846->cur_mode->fps);
+	dev_info(&client->dev, "[GM800] step4 video_mode done\n");
 
 	ret = __v4l2_ctrl_handler_setup(hi846->sd.ctrl_handler);
+	dev_info(&client->dev, "[GM800] step5 ctrl_handler_setup ret=%d\n", ret);
+	/*
+	 * GM800: 这里必须只判负值。__v4l2_ctrl_handler_setup() 直接把
+	 * call_op(master, s_ctrl) 的返回值抛上来，实测本传感器有某个 ctrl 的
+	 * s_ctrl 返回 **+1**（v4l2 调用链里的"非负即成功"约定），上游写成
+	 * `if (ret) return ret;` 就把它当成失败，start_streaming 在写完
+	 * 24+16 个寄存器之后半途退出 → 传感器不出 MIPI → ISP 永远等不到帧。
+	 */
 	if (ret < 0)
 		return ret;
-	ret = 0;
 
-	/*
-	 * Reading 0x0034 is purely done for debugging reasons: It is not
-	 * documented in the DS but only mentioned once:
-	 * "If 0x0034[2] bit is disabled , Visible pixel width and height is 0."
-	 * So even though that sounds like we won't see anything, we don't
-	 * know more about this, so in that case only inform the user but do
-	 * nothing more.
-	 */
 	ret = hi846_read_reg(hi846, 0x0034, &val);
+	dev_info(&client->dev, "[GM800] step6 read 0x0034 val=0x%02x ret=%d\n", val, ret);
 	if (ret)
 		return ret;
 	if (!(val & BIT(2)))
 		dev_info(&client->dev, "visible pixel width and height is 0\n");
 
-	ret = hi846_write_reg(hi846, HI846_REG_MODE_SELECT,
-			      HI846_MODE_STREAMING);
-	if (ret) {
-		dev_err(&client->dev, "failed to start stream");
+	ret = hi846_write_reg(hi846, HI846_REG_MODE_SELECT, HI846_MODE_STREAMING);
+	dev_info(&client->dev, "[GM800] step7 MODE_SELECT ret=%d\n", ret);
+	if (ret)
 		return ret;
-	}
 
 	hi846->streaming = 1;
 
-	dev_dbg(&client->dev, "%s: started streaming successfully\n", __func__);
+	dev_info(&client->dev, "[GM800] streaming=1 OK\n");
 
 	return ret;
 }
@@ -1612,7 +1748,7 @@ static int hi846_set_stream(struct v4l2_subdev *sd, int enable)
 
 	if (enable) {
 		ret = pm_runtime_resume_and_get(&client->dev);
-		if (ret < 0)
+		if (ret)
 			goto out;
 
 		ret = hi846_start_streaming(hi846);
@@ -1637,6 +1773,9 @@ static int hi846_power_on(struct hi846 *hi846)
 	if (ret < 0)
 		return ret;
 
+	/* GM800_CAMERA_618: vcc_camera is no longer always-on; wait for AVDD ramp. */
+	msleep(10);
+
 	ret = clk_prepare_enable(hi846->clock);
 	if (ret < 0)
 		goto err_reg;
@@ -1645,10 +1784,10 @@ static int hi846_power_on(struct hi846 *hi846)
 		gpiod_set_value_cansleep(hi846->shutdown_gpio, 0);
 
 	/* 30us = 2400 cycles at 80Mhz */
-	usleep_range(20000, 25000);
+	usleep_range(30, 60);
 	if (hi846->rst_gpio)
 		gpiod_set_value_cansleep(hi846->rst_gpio, 0);
-	usleep_range(20000, 25000);
+	usleep_range(30, 60);
 
 	return 0;
 
@@ -1710,20 +1849,6 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 		return 0;
 	}
 
-	if (hi846->nr_lanes == 2) {
-		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
-			dev_err(&client->dev,
-				"this mode is not supported for 2 lanes\n");
-			return -EINVAL;
-		}
-	} else {
-		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
-			dev_err(&client->dev,
-				"this mode is not supported for 4 lanes\n");
-			return -EINVAL;
-		}
-	}
-
 	mutex_lock(&hi846->mutex);
 
 	if (hi846->streaming) {
@@ -1737,6 +1862,37 @@ static int hi846_set_format(struct v4l2_subdev *sd,
 		v4l2_find_nearest_size(supported_modes,
 				       ARRAY_SIZE(supported_modes),
 				       width, height, mf->width, mf->height);
+
+	dev_info(&client->dev,
+		 "[GM800] set_format: req %dx%d -> mode %dx%d, lanes=%d, cfg_regs=%d, 2lane=%d, 4lane=%d\n",
+		 mf->width, mf->height,
+		 hi846->cur_mode->width, hi846->cur_mode->height, hi846->nr_lanes,
+		 hi846->cur_mode->reg_list_config.num_of_regs,
+		 hi846->cur_mode->reg_list_2lane.num_of_regs,
+		 hi846->cur_mode->reg_list_4lane.num_of_regs);
+
+	/*
+	 * GM800: 原代码把 lane 表校验放在"选模式"之前，而 hi846->cur_mode 的
+	 * 初值是 supported_modes[0]（640x480），它的 reg_list_4lane.num_of_regs
+	 * 是 0 —— 于是 4-lane 的传感器第一次 set_fmt 必然 -EINVAL，
+	 * cur_mode 永远停在 640x480，再也切不到 1280x720 / 1632x1224。
+	 * 必须改成先按请求尺寸选出目标模式，再校验该模式的 lane 表。
+	 */
+	if (hi846->nr_lanes == 2) {
+		if (!hi846->cur_mode->reg_list_2lane.num_of_regs) {
+			dev_err(&client->dev,
+				"this mode is not supported for 2 lanes\n");
+			mutex_unlock(&hi846->mutex);
+			return -EINVAL;
+		}
+	} else {
+		if (!hi846->cur_mode->reg_list_4lane.num_of_regs) {
+			dev_err(&client->dev,
+				"this mode is not supported for 4 lanes\n");
+			mutex_unlock(&hi846->mutex);
+			return -EINVAL;
+		}
+	}
 	dev_dbg(&client->dev, "%s: found mode: %dx%d\n", __func__,
 		hi846->cur_mode->width, hi846->cur_mode->height);
 
@@ -1891,29 +2047,51 @@ static int hi846_init_state(struct v4l2_subdev *sd,
 	return 0;
 }
 
+static int hi846_get_frame_interval(struct v4l2_subdev *sd,
+				    struct v4l2_subdev_state *state,
+				    struct v4l2_subdev_frame_interval *fi)
+{
+	struct hi846 *hi846 = to_hi846(sd);
+
+	(void)state;
+	memset(fi, 0, sizeof(*fi));
+	fi->interval.numerator = 1;
+	fi->interval.denominator = hi846->cur_mode->fps;
+	return 0;
+}
+
 static const struct v4l2_subdev_video_ops hi846_video_ops = {
 	.s_stream = hi846_set_stream,
 };
 
+/*
+ * GM800: 主线 hi846 没有实现 .get_mbus_config，而 rockchip csi2-dphy 在
+ * s_stream 的第一步（csi2_dphy_s_stream_start -> csi2_dphy_update_sensor_mbus）
+ * 就要向 sensor 询问 mbus 配置，拿不到就返回 -ENOIOCTLCMD(-515) 并拒绝开流。
+ * 这里补一个最小实现，参数与 DT 的 data-lanes = <1 2 3 4> 保持一致。
+ */
 static int hi846_get_mbus_config(struct v4l2_subdev *sd, unsigned int pad,
-				 struct v4l2_mbus_config *config)
+				 struct v4l2_mbus_config *cfg)
 {
-	struct hi846 *hi846 = to_hi846(sd);
+	if (pad != 0)
+		return -EINVAL;
 
-	memset(config, 0, sizeof(*config));
-	config->type = V4L2_MBUS_CSI2_DPHY;
-	config->bus.mipi_csi2.flags = 0;
-	config->bus.mipi_csi2.num_data_lanes = hi846->nr_lanes;
+	cfg->type = V4L2_MBUS_CSI2_DPHY;
+	/* GM800: 2 lane —— 640x480 只有 2-lane 寄存器表，必须与 DT 一致 */
+	cfg->bus.mipi_csi2.num_data_lanes = 2;
+	cfg->bus.mipi_csi2.flags = 0;
+
 	return 0;
 }
 
 static const struct v4l2_subdev_pad_ops hi846_pad_ops = {
 	.enum_frame_size = hi846_enum_frame_size,
 	.enum_mbus_code = hi846_enum_mbus_code,
-	.get_mbus_config = hi846_get_mbus_config,
 	.set_fmt = hi846_set_format,
 	.get_fmt = hi846_get_format,
 	.get_selection = hi846_get_selection,
+	.get_mbus_config = hi846_get_mbus_config,
+	.get_frame_interval = hi846_get_frame_interval,
 };
 
 static const struct v4l2_subdev_ops hi846_subdev_ops = {
@@ -2072,7 +2250,6 @@ static int hi846_probe(struct i2c_client *client)
 				     "failed to get clock: %pe\n",
 				     hi846->clock);
 
-	clk_set_rate(hi846->clock, 25000000);
 	mclk_freq = clk_get_rate(hi846->clock);
 	if (mclk_freq != 25000000)
 		dev_warn(&client->dev,
