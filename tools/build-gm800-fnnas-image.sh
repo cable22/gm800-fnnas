@@ -591,6 +591,16 @@ PY
   mkdir -p "$RUN/p2/etc/systemd/system/nmbd.service.d" "$RUN/p2/etc/systemd/system/docker.service.d"
   printf '[Service]\nType=forking\nPIDFile=/run/samba/nmbd.pid\n' > "$RUN/p2/etc/systemd/system/nmbd.service.d/gm800-type.conf"
   printf '[Service]\nExecStop=\nExecStop=/bin/sh -c "/usr/bin/docker ps -aq | xargs -r /usr/bin/docker stop --time 3 || true"\n' > "$RUN/p2/etc/systemd/system/docker.service.d/gm800-execstop.conf"
+  # nsswitch has winbind; on cold boot winbindd's first domain lookup can block
+  # RPC and hang dockerd's NSS query until TimeoutStartSec (300s). Probe NSS with
+  # bounded timeout first so winbindd unblocks before dockerd starts.
+  cat > "$RUN/p2/etc/systemd/system/docker.service.d/10-wait-nss-ready.conf" <<'DOCKER_NSS_EOF'
+[Unit]
+After=smbd.service
+
+[Service]
+ExecStartPre=/bin/sh -c 'i=0; while [ $$i -lt 5 ]; do timeout 35 getent passwd gm800_nss_probe_nonexist >/dev/null 2>&1; rc=$$?; [ $$rc -ne 124 ] && exit 0; i=$$((i+1)); done; exit 0'
+DOCKER_NSS_EOF
 fi
 
 # Remove machine-specific identity and private authorization material.
