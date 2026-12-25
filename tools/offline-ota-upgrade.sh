@@ -382,7 +382,10 @@ if boot.is_dir():
 PY
 rm -f "$ROOT/var/cache/apt/archives/"*.deb 2>/dev/null || true
 rm -rf "$ROOT/var/cache/apt/archives/partial/"* 2>/dev/null || true
+rm -rf "$ROOT/var/lib/apt/lists/"* 2>/dev/null || true
 rm -f "$ROOT/var/lib/postgresql/pg-ota.log" "$ROOT/var/run/postgresql/"*.pid 2>/dev/null || true
+sync
+fstrim -v "$ROOT" 2>&1 || true
 
 log "Verify upgraded rootfs is fnOS $TARGET_VER, kernel $KERNEL_RELEASE intact, still uninitialized"
 python3 - "$ROOT" "$KERNEL_RELEASE" "$TARGET_VER" "$GM800_KO_BEFORE" <<'PY'

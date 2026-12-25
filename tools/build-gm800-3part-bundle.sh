@@ -56,7 +56,8 @@ EOF
 
 OUT="$OUTDIR/${STEM}.tar.gz"
 PARTIAL="$OUT.partial.$$"
-tar -C "$RUN/bundle" -cf - . | gzip -1 > "$PARTIAL"
+# GitHub Releases hard limit is 2147483648 bytes per asset; gzip -1 overflows 2 GiB on 1.2.x.
+tar -C "$RUN/bundle" -cf - . | gzip -6 > "$PARTIAL"
 gzip -t "$PARTIAL"
 mv -f "$PARTIAL" "$OUT"
 rm -f "$PARTIAL"
