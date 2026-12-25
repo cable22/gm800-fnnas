@@ -223,9 +223,9 @@ apt-mark hold 'linux-image*' || true
 
 echo "[inside] starting postgresql for preupdate DB migrations"
 mkdir -p /var/run/postgresql
-chown "$(stat -c '%u' /var/lib/postgresql)" "$(stat -c '%g' /var/lib/postgresql)" /var/run/postgresql
-su -s /bin/bash postgres -c "/usr/lib/postgresql/15/bin/pg_ctl start -D /var/lib/postgresql/15/main -o '-c config_file=/etc/postgresql/15/main/postgresql.conf -c unix_socket_directories=/var/run/postgresql' -l /var/log/pg-ota.log -w -t 60" || {
-    cat /var/log/pg-ota.log >&2 || true
+chown "$(stat -c '%u' /var/lib/postgresql):$(stat -c '%g' /var/lib/postgresql)" /var/run/postgresql
+su -s /bin/bash postgres -c "/usr/lib/postgresql/15/bin/pg_ctl start -D /var/lib/postgresql/15/main -o '-c config_file=/etc/postgresql/15/main/postgresql.conf -c unix_socket_directories=/var/run/postgresql' -l /var/lib/postgresql/pg-ota.log -w -t 60" || {
+    cat /var/lib/postgresql/pg-ota.log >&2 || true
     exit 10
 }
 pg_isready -q || { echo "[inside] postgres not ready"; exit 11; }
@@ -350,7 +350,7 @@ if boot.is_dir():
 PY
 rm -f "$ROOT/var/cache/apt/archives/"*.deb 2>/dev/null || true
 rm -rf "$ROOT/var/cache/apt/archives/partial/"* 2>/dev/null || true
-rm -f "$ROOT/var/log/pg-ota.log" "$ROOT/var/run/postgresql/"*.pid 2>/dev/null || true
+rm -f "$ROOT/var/lib/postgresql/pg-ota.log" "$ROOT/var/run/postgresql/"*.pid 2>/dev/null || true
 
 log "Verify upgraded rootfs is fnOS $TARGET_VER, kernel $KERNEL_RELEASE intact, still uninitialized"
 python3 - "$ROOT" "$KERNEL_RELEASE" "$TARGET_VER" "$GM800_KO_BEFORE" <<'PY'
