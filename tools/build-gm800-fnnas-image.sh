@@ -15,6 +15,7 @@ WORKDIR="$REPO/work/build"
 PRIVATE_LOADER=""
 KEEP_WORK=0
 DRY_RUN=0
+SKIP_FN_OS_OTA=0
 
 THREE_P3_UUID="358b16e4-3667-40e6-b332-5703bdd4adcb"
 THREE_BOOT_UUID="1a704d6e-ab6d-4d1a-8642-6d94b0eacc49"
@@ -40,6 +41,7 @@ while (($#)); do
     --private-loader) PRIVATE_LOADER="${2:?}"; shift 2 ;;
     --keep-work) KEEP_WORK=1; shift ;;
     --dry-run) DRY_RUN=1; shift ;;
+    --skip-fn-os-ota) SKIP_FN_OS_OTA=1; shift ;;
     -h|--help) usage; exit 0 ;;
     *) echo "unknown argument: $1" >&2; usage >&2; exit 64 ;;
   esac
@@ -84,7 +86,9 @@ LOOP=""
 
 cleanup() {
   local rc=$?
-  if [[ -n "$LOOP" ]]; then
+  if [[ -n "${LOOP:-}" ]]; then
+    awk -v root="${RUN:-/nonexistent}/p2/" 'index($2, root) == 1 {print $2}' /proc/mounts | sort -r | \
+      while read -r mnt; do umount "$mnt" 2>/dev/null || umount -l "$mnt" 2>/dev/null || true; done
     mountpoint -q "$RUN/p2" 2>/dev/null && umount "$RUN/p2" 2>/dev/null || true
     mountpoint -q "$RUN/p1" 2>/dev/null && umount "$RUN/p1" 2>/dev/null || true
     losetup -d "$LOOP" 2>/dev/null || true
@@ -429,6 +433,16 @@ for deb in sys.argv[2:]:
 
 status_path.write_text("".join(blocks), encoding="utf-8")
 PY
+fi
+
+if [[ "$SKIP_FN_OS_OTA" == "0" ]]; then
+  log "Upgrade FnNAS system firmware in rootfs to latest official OTA (incl. ACL upgrade)"
+  bash "$REPO/tools/offline-ota-upgrade.sh" \
+    --root "$RUN/p2" \
+    --kernel-release "$KERNEL_RELEASE" \
+    --work "$RUN/ota-work"
+else
+  log "Skipping FnNAS OTA firmware upgrade (--skip-fn-os-ota)"
 fi
 
 if [[ -d "$REPO/adaptation/board-overlay" ]]; then
