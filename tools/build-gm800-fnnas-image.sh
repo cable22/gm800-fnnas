@@ -594,14 +594,15 @@ PY
   # nsswitch has winbind; dockerd calls getgrent (enumerate all groups) on
   # startup. On cold boot winbindd full group enumeration takes ~62s and hangs
   # dockerd until TimeoutStartSec (300s). Pre-warm 'getent group' (no name arg)
-  # with a 90s bounded timeout so enumeration finishes before dockerd starts
-  # (measured: enum 62s + dockerd 35s -> active on first try, NRestarts=0).
+  # until it returns rc=0 (success). rc=2 (pipe not up yet / empty) or 124 must
+  # keep retrying; only rc=0 means enumeration is ready (dockerd then starts in
+  # ~35s on first try with NRestarts=0).
   cat > "$RUN/p2/etc/systemd/system/docker.service.d/10-wait-nss-ready.conf" <<'DOCKER_NSS_EOF'
 [Unit]
 After=smbd.service
 
 [Service]
-ExecStartPre=/bin/sh -c 'i=0; while [ $$i -lt 4 ]; do timeout 90 getent group >/dev/null 2>&1; rc=$$?; [ $$rc -ne 124 ] && exit 0; i=$$((i+1)); done; exit 0'
+ExecStartPre=/bin/sh -c 'i=0; while [ $$i -lt 6 ]; do timeout 90 getent group >/dev/null 2>&1; rc=$$?; [ $$rc -eq 0 ] && exit 0; i=$$((i+1)); sleep 2; done; exit 0'
 DOCKER_NSS_EOF
 fi
 
