@@ -591,15 +591,16 @@ PY
   mkdir -p "$RUN/p2/etc/systemd/system/nmbd.service.d" "$RUN/p2/etc/systemd/system/docker.service.d"
   printf '[Service]\nType=forking\nPIDFile=/run/samba/nmbd.pid\n' > "$RUN/p2/etc/systemd/system/nmbd.service.d/gm800-type.conf"
   printf '[Service]\nExecStop=\nExecStop=/bin/sh -c "/usr/bin/docker ps -aq | xargs -r /usr/bin/docker stop --time 3 || true"\n' > "$RUN/p2/etc/systemd/system/docker.service.d/gm800-execstop.conf"
-  # nsswitch has winbind; on cold boot winbindd's first domain lookup can block
-  # RPC and hang dockerd's NSS query until TimeoutStartSec (300s). Probe NSS with
-  # bounded timeout first so winbindd unblocks before dockerd starts.
+  # nsswitch has winbind; on cold boot winbindd's first non-local group lookup
+  # blocks RPC (~31s) and hangs dockerd's NSS group query until TimeoutStartSec
+  # (300s). Probe a non-existent group with bounded timeout first so winbindd
+  # completes group lookup init and caches results before dockerd starts.
   cat > "$RUN/p2/etc/systemd/system/docker.service.d/10-wait-nss-ready.conf" <<'DOCKER_NSS_EOF'
 [Unit]
 After=smbd.service
 
 [Service]
-ExecStartPre=/bin/sh -c 'i=0; while [ $$i -lt 5 ]; do timeout 35 getent passwd gm800_nss_probe_nonexist >/dev/null 2>&1; rc=$$?; [ $$rc -ne 124 ] && exit 0; i=$$((i+1)); done; exit 0'
+ExecStartPre=/bin/sh -c 'i=0; while [ $$i -lt 6 ]; do timeout 40 getent group gm800_nss_probe_group_nonexist >/dev/null 2>&1; rc=$$?; [ $$rc -ne 124 ] && exit 0; i=$$((i+1)); done; exit 0'
 DOCKER_NSS_EOF
 fi
 
