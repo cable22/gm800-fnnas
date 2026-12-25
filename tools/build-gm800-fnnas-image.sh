@@ -591,19 +591,13 @@ PY
   mkdir -p "$RUN/p2/etc/systemd/system/nmbd.service.d" "$RUN/p2/etc/systemd/system/docker.service.d"
   printf '[Service]\nType=forking\nPIDFile=/run/samba/nmbd.pid\n' > "$RUN/p2/etc/systemd/system/nmbd.service.d/gm800-type.conf"
   printf '[Service]\nExecStop=\nExecStop=/bin/sh -c "/usr/bin/docker ps -aq | xargs -r /usr/bin/docker stop --time 3 || true"\n' > "$RUN/p2/etc/systemd/system/docker.service.d/gm800-execstop.conf"
-  # nsswitch has winbind; dockerd calls getgrent (enumerate all groups) on
-  # startup. On cold boot winbindd full group enumeration takes ~62s and hangs
-  # dockerd until TimeoutStartSec (300s). Pre-warm 'getent group' (no name arg)
-  # until it returns rc=0 (success). rc=2 (pipe not up yet / empty) or 124 must
-  # keep retrying; only rc=0 means enumeration is ready (dockerd then starts in
-  # ~35s on first try with NRestarts=0).
-  cat > "$RUN/p2/etc/systemd/system/docker.service.d/10-wait-nss-ready.conf" <<'DOCKER_NSS_EOF'
-[Unit]
-After=smbd.service
-
-[Service]
-ExecStartPre=/bin/sh -c 'i=0; while [ $$i -lt 6 ]; do timeout 90 getent group >/dev/null 2>&1; rc=$$?; [ $$rc -eq 0 ] && exit 0; i=$$((i+1)); sleep 2; done; exit 0'
-DOCKER_NSS_EOF
+  # Cold-boot dockerd's first attempt can stall in NSS/winbind init; with the
+  # vendor 300s TimeoutStartSec it sits 'activating' for 5 minutes before the
+  # vendor Restart=on-failure kicks in (second start completes in ~35s, verified
+  # repeatedly on real hardware). Bound first-start timeout to 60s so native
+  # systemd auto-restart recovers unattended within ~110s instead of 5+ min.
+  rm -f "$RUN/p2/etc/systemd/system/docker.service.d/10-wait-nss-ready.conf"
+  printf '[Service]\nTimeoutStartSec=60\n' > "$RUN/p2/etc/systemd/system/docker.service.d/60-boot-timeout.conf"
 fi
 
 # Remove machine-specific identity and private authorization material.
