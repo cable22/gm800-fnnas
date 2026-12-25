@@ -756,7 +756,7 @@
 		 * 6.12 的 BSP 版驱动不检查，所以以前没暴露。 */
 		rockchip,no-dmaengine;
 		dais = <&pdm>, <&i2s1_8ch>;
-		capture,channel-mapping = <2 2>;
+		capture,channel-mapping = <2 0>;
 		playback,channel-mapping = <0 2>;
 		#sound-dai-cells = <0>;
 	};

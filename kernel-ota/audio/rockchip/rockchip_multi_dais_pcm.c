@@ -60,6 +60,13 @@ struct dmaengine_mpcm {
 	bool guard;
 };
 
+struct dmaengine_mpcm_runtime_data;
+struct mpcm_cb_ctx {
+	struct dmaengine_mpcm_runtime_data *prtd;
+	struct snd_pcm_substream *substream;
+	int dai_idx;
+};
+
 struct dmaengine_mpcm_runtime_data {
 	struct dlp_runtime_data drd;
 	struct dma_chan *chans[MAX_DAIS];
@@ -70,6 +77,13 @@ struct dmaengine_mpcm_runtime_data {
 	unsigned int pos;
 	unsigned int master_chan;
 	bool start_flag;
+	void *bounce_area[MAX_DAIS];
+	dma_addr_t bounce_addr[MAX_DAIS];
+	unsigned int bounce_size[MAX_DAIS];
+	unsigned int prefix_bytes[MAX_DAIS];
+	unsigned int cb_period;
+	atomic_t dai_seq[MAX_DAIS];
+	struct mpcm_cb_ctx cb_ctx[MAX_DAIS];
 #ifdef CONFIG_SND_SOC_ROCKCHIP_VAD
 	unsigned int vpos;
 	unsigned int vresidue_bytes;
@@ -198,129 +212,235 @@ static void dmaengine_mpcm_get_master_chan(struct dmaengine_mpcm_runtime_data *p
 		prtd->master_chan = first;
 }
 
-static int dmaengine_config_interleaved(struct snd_pcm_substream *substream,
-					struct dma_interleaved_template *xt,
-					int offset, int sample_bytes, int nump, int numf)
+/*
+ * Mainline PL330 has no Rockchip private prep_interleaved_dma(). Do the
+ * interleaving in software instead: each active DAI runs a plain contiguous
+ * cyclic DMA into its own coherent bounce ring of exactly num_periods periods
+ * (each DAI period has maps[i] samples). At every master period boundary all
+ * active DAIs have finished that period; copy between bounce slots and the
+ * interleaved ALSA buffer, then emit one snd_pcm_period_elapsed().
+ */
+static void mpcm_bounce_free(struct snd_pcm_substream *substream)
+{
+	struct dmaengine_mpcm_runtime_data *prtd = substream_to_prtd(substream);
+	struct device *dev;
+	int i;
+
+	if (!prtd)
+		return;
+	for (i = 0; i < prtd->num_chans; i++) {
+		if (!prtd->bounce_area[i] || !prtd->chans[i])
+			continue;
+		dev = prtd->chans[i]->device->dev;
+		dma_free_coherent(dev, prtd->bounce_size[i],
+				  prtd->bounce_area[i], prtd->bounce_addr[i]);
+		prtd->bounce_area[i] = NULL;
+		prtd->bounce_size[i] = 0;
+	}
+}
+
+static void mpcm_mix_period(struct snd_pcm_substream *substream,
+			    struct dmaengine_mpcm_runtime_data *prtd,
+			    unsigned int slot)
 {
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	int frame_bytes;
+	unsigned int samp_bytes = samples_to_bytes(runtime, 1);
+	unsigned int frame_bytes = frames_to_bytes(runtime, 1);
+	unsigned int period_size = runtime->period_size;
+	unsigned int *maps = prtd->channel_maps;
+	unsigned char *alsa_base, *dai_base;
+	unsigned int i, f, chunk, poff;
 
-	frame_bytes = frames_to_bytes(runtime, 1);
+	if (!runtime->dma_area)
+		return;
 
-	xt->frame_size = 1;
-	xt->sgl[0].size = sample_bytes;
-	xt->sgl[0].icg = frame_bytes - sample_bytes;
+	alsa_base = (unsigned char *)runtime->dma_area +
+		slot * period_size * frame_bytes;
 
-#ifdef CONFIG_NO_GKI
-	xt->nump = nump;
-#else
-	xt->sgl[1].size = nump;
-#endif
-	xt->numf = numf;
+	for (i = 0; i < prtd->num_chans; i++) {
+		if (!prtd->chans[i] || !prtd->bounce_area[i] || !maps[i])
+			continue;
 
-	xt->dir = snd_pcm_substream_to_dma_direction(substream);
+		poff = prtd->prefix_bytes[i];
+		chunk = maps[i] * samp_bytes;
+		dai_base = (unsigned char *)prtd->bounce_area[i] +
+			slot * period_size * chunk;
 
-	if (xt->dir == DMA_MEM_TO_DEV) {
-		xt->src_start = runtime->dma_addr + offset;
-		xt->src_inc = true;
-		xt->src_sgl = true;
-		xt->dst_inc = false;
-		xt->dst_sgl = false;
-	} else {
-		xt->dst_start = runtime->dma_addr + offset;
-		xt->src_inc = false;
-		xt->src_sgl = false;
-		xt->dst_inc = true;
-		xt->dst_sgl = true;
+		if (substream->stream == SNDRV_PCM_STREAM_CAPTURE) {
+			for (f = 0; f < period_size; f++)
+				memcpy(alsa_base + f * frame_bytes + poff,
+				       dai_base + f * chunk, chunk);
+		} else {
+			for (f = 0; f < period_size; f++)
+				memcpy(dai_base + f * chunk,
+				       alsa_base + f * frame_bytes + poff, chunk);
+		}
+	}
+}
+
+static void mpcm_bounce_complete(void *arg)
+{
+	struct mpcm_cb_ctx *ctx = arg;
+	struct dmaengine_mpcm_runtime_data *prtd = ctx->prtd;
+	struct snd_pcm_substream *substream = ctx->substream;
+	struct snd_pcm_runtime *runtime = substream->runtime;
+	unsigned int num_periods;
+	unsigned int slot, i;
+	int spin;
+
+	if (unlikely(!runtime))
+		return;
+
+	atomic_inc(&prtd->dai_seq[ctx->dai_idx]);
+	if (ctx->dai_idx != prtd->master_chan)
+		return;
+
+	if (!runtime->period_size)
+		return;
+	num_periods = runtime->buffer_size / runtime->period_size;
+	if (!num_periods)
+		return;
+
+	/* Wait briefly for sibling DAIs at the same boundary to avoid tearing. */
+	for (i = 0; i < prtd->num_chans; i++) {
+		if (i == ctx->dai_idx || !prtd->chans[i] || !prtd->bounce_area[i])
+			continue;
+		for (spin = 0; spin < 20000; spin++) {
+			if (atomic_read(&prtd->dai_seq[i]) > (int)prtd->cb_period)
+				break;
+			cpu_relax();
+		}
 	}
 
-	return 0;
+	slot = prtd->cb_period % num_periods;
+	mpcm_mix_period(substream, prtd, slot);
+	prtd->cb_period++;
+	dmaengine_mpcm_dma_complete(substream);
 }
 
 static int dmaengine_mpcm_prepare_and_submit(struct snd_pcm_substream *substream)
 {
 	struct dmaengine_mpcm_runtime_data *prtd = substream_to_prtd(substream);
 	struct snd_pcm_runtime *runtime = substream->runtime;
-	struct dma_async_tx_descriptor *desc = NULL;
+	struct dma_async_tx_descriptor *desc;
+	enum dma_transfer_direction dir;
 	unsigned long flags = DMA_CTRL_ACK;
 	unsigned int *maps;
-	int offset;
-	int i;
+	unsigned int num_periods, off_bytes = 0;
+	int i, nsub = 0;
 
 	if (unlikely(!prtd || !runtime))
+		return -EINVAL;
+	if (!runtime->period_size)
 		return -EINVAL;
 
 	if (!substream->runtime->no_period_wakeup)
 		flags |= DMA_PREP_INTERRUPT;
 
 	prtd->pos = 0;
-	offset = 0;
-
+	prtd->cb_period = 0;
 	maps = prtd->channel_maps;
+	dir = snd_pcm_substream_to_dma_direction(substream);
+	num_periods = runtime->buffer_size / runtime->period_size;
+	if (!num_periods)
+		return -EINVAL;
+
 	for (i = 0; i < prtd->num_chans; i++) {
-		if (!prtd->chans[i])
+		prtd->prefix_bytes[i] = off_bytes;
+		off_bytes += samples_to_bytes(runtime, maps[i]);
+		atomic_set(&prtd->dai_seq[i], 0);
+	}
+
+	/* Prefill first playback period so DMA never reads stale bounce data. */
+	if (dir == DMA_MEM_TO_DEV)
+		mpcm_mix_period(substream, prtd, 0);
+
+	for (i = 0; i < prtd->num_chans; i++) {
+		unsigned int dai_period_bytes, dai_buf_bytes;
+		struct device *dev;
+
+		if (!prtd->chans[i] || !maps[i])
 			continue;
 
-		/*
-		 * Mainline PL330 lacks prep_interleaved_dma (Rockchip BSP-only
-		 * extension, returns -ENOMEM on official kernels). Use standard
-		 * cyclic DMA on the first active DAI channel instead: playback
-		 * maps to single I2S TX, capture to PDM mic array.
-		 */
+		dai_period_bytes = samples_to_bytes(runtime, maps[i]) *
+			runtime->period_size;
+		dai_buf_bytes = dai_period_bytes * num_periods;
+		dev = prtd->chans[i]->device->dev;
+
+		if (prtd->bounce_area[i] && prtd->bounce_size[i] != dai_buf_bytes)
+			mpcm_bounce_free(substream);
+		if (!prtd->bounce_area[i]) {
+			prtd->bounce_area[i] = dma_alloc_coherent(dev, dai_buf_bytes,
+							 &prtd->bounce_addr[i], GFP_KERNEL);
+			if (!prtd->bounce_area[i]) {
+				mpcm_bounce_free(substream);
+				return -ENOMEM;
+			}
+			prtd->bounce_size[i] = dai_buf_bytes;
+		}
+		memset(prtd->bounce_area[i], 0, dai_buf_bytes);
+		prtd->cb_ctx[i].prtd = prtd;
+		prtd->cb_ctx[i].substream = substream;
+		prtd->cb_ctx[i].dai_idx = i;
+
 		desc = dmaengine_prep_dma_cyclic(prtd->chans[i],
-			runtime->dma_addr + offset,
-			samples_to_bytes(runtime, maps[i]) * runtime->buffer_size,
-			samples_to_bytes(runtime, maps[i]) * runtime->period_size,
-			snd_pcm_substream_to_dma_direction(substream), flags);
-		if (!desc)
+						 prtd->bounce_addr[i],
+						 dai_buf_bytes, dai_period_bytes,
+						 dir, flags);
+		if (!desc) {
+			mpcm_bounce_free(substream);
 			return -ENOMEM;
-
+		}
+		desc->callback = mpcm_bounce_complete;
+		desc->callback_param = &prtd->cb_ctx[i];
 		prtd->cookies[i] = dmaengine_submit(desc);
-		offset += samples_to_bytes(runtime, maps[i]);
-		break;
+		nsub++;
 	}
 
-	if (desc) {
-		desc->callback = dmaengine_mpcm_dma_complete;
-		desc->callback_param = substream;
-		dmaengine_mpcm_get_master_chan(prtd);
-	} else {
+	if (!nsub)
 		return -ENOMEM;
-	}
+
+	dmaengine_mpcm_get_master_chan(prtd);
+	if (dir == DMA_MEM_TO_DEV)
+		mpcm_mix_period(substream, prtd, 0);
 
 	return 0;
 }
 
 static void mpcm_dma_async_issue_pending(struct dmaengine_mpcm_runtime_data *prtd)
 {
-	int first = mpcm_first_active_chan(prtd);
+	int i;
 
-	if (first >= 0)
-		dma_async_issue_pending(prtd->chans[first]);
+	for (i = 0; i < prtd->num_chans; i++)
+		if (prtd->chans[i] && prtd->bounce_area[i])
+			dma_async_issue_pending(prtd->chans[i]);
 }
 
 static void mpcm_dmaengine_resume(struct dmaengine_mpcm_runtime_data *prtd)
 {
-	int first = mpcm_first_active_chan(prtd);
+	int i;
 
-	if (first >= 0)
-		dmaengine_resume(prtd->chans[first]);
+	for (i = 0; i < prtd->num_chans; i++)
+		if (prtd->chans[i] && prtd->bounce_area[i])
+			dmaengine_resume(prtd->chans[i]);
 }
 
 static void mpcm_dmaengine_pause(struct dmaengine_mpcm_runtime_data *prtd)
 {
-	int first = mpcm_first_active_chan(prtd);
+	int i;
 
-	if (first >= 0)
-		dmaengine_pause(prtd->chans[first]);
+	for (i = 0; i < prtd->num_chans; i++)
+		if (prtd->chans[i] && prtd->bounce_area[i])
+			dmaengine_pause(prtd->chans[i]);
 }
 
 static void mpcm_dmaengine_terminate_all(struct dmaengine_mpcm_runtime_data *prtd)
 {
-	int first = mpcm_first_active_chan(prtd);
+	int i;
 
-	if (first >= 0)
-		dmaengine_terminate_all(prtd->chans[first]);
+	for (i = 0; i < prtd->num_chans; i++)
+		if (prtd->chans[i] && prtd->bounce_area[i])
+			dmaengine_terminate_all(prtd->chans[i]);
 }
 
 #ifdef CONFIG_SND_SOC_ROCKCHIP_VAD
@@ -462,9 +582,12 @@ static snd_pcm_uframes_t dmaengine_mpcm_raw_pointer(struct snd_soc_component *co
 
 	master = prtd->master_chan;
 	buf_size = snd_pcm_lib_buffer_bytes(substream);
+	if (!prtd->chans[master] || !prtd->bounce_size[master])
+		return 0;
 	dmaengine_tx_status(prtd->chans[master], prtd->cookies[master], &state);
-	if (state.residue > 0 && state.residue <= buf_size)
-		pos = buf_size - state.residue;
+	if (state.residue > 0 && state.residue <= prtd->bounce_size[master])
+		pos = div_u64((u64)(prtd->bounce_size[master] - state.residue) *
+			      buf_size, prtd->bounce_size[master]);
 
 	return bytes_to_frames(substream->runtime, pos);
 }
@@ -785,6 +908,12 @@ static int dmaengine_mpcm_open(struct snd_soc_component *component,
 
 	prtd->num_chans = pcm->mdais->num_dais;
 	prtd->start_flag = false;
+	for (i = 0; i < prtd->num_chans; i++) {
+		atomic_set(&prtd->dai_seq[i], 0);
+		prtd->cb_ctx[i].prtd = prtd;
+		prtd->cb_ctx[i].substream = substream;
+		prtd->cb_ctx[i].dai_idx = i;
+	}
 
 	dlp_open(&pcm->dlp, &prtd->drd, substream);
 
@@ -921,9 +1050,12 @@ static snd_pcm_uframes_t dmaengine_mpcm_pointer(struct snd_soc_component *compon
 
 	master = prtd->master_chan;
 	buf_size = snd_pcm_lib_buffer_bytes(substream);
+	if (!prtd->chans[master] || !prtd->bounce_size[master])
+		return 0;
 	dmaengine_tx_status(prtd->chans[master], prtd->cookies[master], &state);
-	if (state.residue > 0 && state.residue <= buf_size)
-		pos = buf_size - state.residue;
+	if (state.residue > 0 && state.residue <= prtd->bounce_size[master])
+		pos = div_u64((u64)(prtd->bounce_size[master] - state.residue) *
+			      buf_size, prtd->bounce_size[master]);
 
 	frames = bytes_to_frames(substream->runtime, pos);
 	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK)
@@ -958,6 +1090,7 @@ static int dmaengine_mpcm_ioctl(struct snd_soc_component *component,
 static int dmaengine_mpcm_hw_free(struct snd_soc_component *component,
 				  struct snd_pcm_substream *substream)
 {
+	mpcm_bounce_free(substream);
 	return snd_pcm_lib_free_pages(substream);
 }
 
@@ -970,6 +1103,8 @@ static int dmaengine_mpcm_close(struct snd_soc_component *component,
 	if (unlikely(!prtd))
 		return -EINVAL;
 
+	mpcm_dmaengine_terminate_all(prtd);
+	mpcm_bounce_free(substream);
 	dlp_close(&pcm->dlp, &prtd->drd, substream);
 
 	kfree(prtd->xt);
