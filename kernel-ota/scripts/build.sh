@@ -131,7 +131,7 @@ make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" KCFLAGS="$
 install_ko "$D" rockchip_dmc_bsp.ko kernel/drivers/devfreq/rockchip_dmc_bsp.ko
 install_ko "$D" rockchip_dmc_common.ko kernel/drivers/devfreq/rockchip_dmc_common.ko
 
-echo "== 7. rknpu (fixed cookie ABI) =="
+echo "== 7. rknpu (cookie ABI + procfs/debugfs monitor) =="
 D=$(st rknpu "$SRC"/vendor-rebuild/src/rknpu/*.[ch])
 cp -a "$SRC/vendor-rebuild/src/rknpu/include" "$D/include"
 # keep original rknpu Makefile rules, only switch to obj-m and force key objs (per rebuild_all.sh)
@@ -142,12 +142,15 @@ printf "0x00000000\trockchip_monitor_check_rate_volt\trockchip_system_monitor\tE
 make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" clean >/dev/null 2>&1 || true
 mkdir -p "$WORK/rknpu-root/inc" "$WORK/rknpu-root/drivers/devfreq"
 cp "$SRC/vendor-rebuild/inc/internal/governor.h" "$WORK/rknpu-root/drivers/devfreq/governor.h"
-# CONFIG_ARM_ROCKCHIP_DMC_DEVFREQ_MODULE=1 is required so rockchip_opp_select.h
-# (line 152 IS_REACHABLE guard) exposes real rockchip_init_opp_table declarations
-# instead of static inline stubs returning -EOPNOTSUPP (-22).
+# 2026-12-29 GM800 real-machine findings:
+# - Do NOT define CONFIG_ARM_ROCKCHIP_DMC_DEVFREQ_MODULE: linking real rockchip_opp_select
+#   makes rockchip_init_opp_table fail ("failed to set opp config") on GM800 DTB. Without it,
+#   rockchip_init_opp_table is an -EOPNOTSUPP stub and driver runs NPU steadily.
+# - MUST enable CONFIG_ROCKCHIP_RKNPU_PROC_FS / DEBUG_FS so rknpu_debugger_init creates
+#   /proc/rknpu/load (otherwise libhwinfo finds no NPU and fnOS SAC ai.devices stays empty).
 make -C "$HDR" M="$D" ARCH=arm64 CC=gcc-12 HOSTCC=gcc-12 -j"$(nproc)" \
-    KCFLAGS="$INC -I$WORK/rknpu-root/inc -DCONFIG_ROCKCHIP_SYSTEM_MONITOR_MODULE=1 -DCONFIG_ROCKCHIP_RKNPU_DRM_GEM=1 -DCONFIG_ARM_ROCKCHIP_DMC_DEVFREQ_MODULE=1 -Wno-error" \
-    KBUILD_EXTRA_SYMBOLS="$WORK/opp.symvers $D/monitor.symvers" modules
+    KCFLAGS="$INC -I$WORK/rknpu-root/inc -DCONFIG_ROCKCHIP_SYSTEM_MONITOR_MODULE=1 -DCONFIG_ROCKCHIP_RKNPU_DRM_GEM=1 -DCONFIG_ROCKCHIP_RKNPU_PROC_FS=1 -DCONFIG_ROCKCHIP_RKNPU_DEBUG_FS=1 -Wno-error" \
+    KBUILD_EXTRA_SYMBOLS="$D/monitor.symvers" modules
 install_ko "$D" rknpu.ko updates/trim/rk_vcodec/rknpu.ko
 
 echo "== 8. rc-gm800 =="

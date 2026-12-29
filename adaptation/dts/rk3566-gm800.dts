@@ -1885,3 +1885,19 @@
                 #power-domain-cells = <0>;
         };
 };
+
+/*
+ * RGA 兼容官方 rga3（2026-12-29 真机验证）：
+ * 主线 dtsi 默认 rga@fdeb0000 为 "rockchip,rk3568-rga", "rockchip,rk3288-rga"，
+ * 会绑定主线 rockchip-rga 而非飞牛官方 rga3.ko（of_match 只认 "rockchip,rga2"），
+ * 导致官方 mediasrv 探测 RGA/NPU 失败并 SEGV 崩溃循环。
+ * 以下覆盖与真机验证通过的 rk3566-gm800.dtb 完全一致（reg 0x1000、clock-names aclk_rga/hclk_rga/clk_rga）。
+ */
+&{/rga@fdeb0000} {
+        compatible = "rockchip,rga2";
+        reg = <0x0 0xfdeb0000 0x0 0x1000>;
+        clock-names = "aclk_rga", "hclk_rga", "clk_rga";
+        /delete-property/ resets;
+        /delete-property/ reset-names;
+        status = "okay";
+};

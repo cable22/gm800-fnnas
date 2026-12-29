@@ -55,7 +55,9 @@ if picked=$(pick_asset "$TARGET_VERMAGIC"); then
 elif picked=$(pick_asset "$(expect_vermagic "$CURRENT_UNAME")"); then
     ASSET_KREL=${picked%%|*}; ASSET_VERMAGIC=${picked#*|}
 else
-    exit 0
+    # 无本地预编模块资产时直接跟随目标内核已安装的官方模块（如官方 linux-modules-trim），
+    # 仍继续执行 DTB 回装、uInitrd 补丁、rga3 自启保护与 extlinux 保护，不退出。
+    ASSET_KREL="$TARGET"; ASSET_VERMAGIC="$TARGET_VERMAGIC"
 fi
 
 LINK_TARGET=$TARGET
@@ -139,6 +141,17 @@ systemctl daemon-reload 2>/dev/null || true
 for u in gm800-screen-idle gm800-powerkey gm800-dmc gm800-offline-packages gm800-camera-power gm800-bt-up; do
     systemctl enable "$u" >/dev/null 2>&1 || true
 done
+
+# 视频硬件转码保护：确保官方 rga3 开机加载且绑定到 RGA（DTB compatible 已为 rockchip,rga2）。
+# 旧版打包脚本曾把 rga3 从 trim-rk_vcodec.conf 删掉；若缺失则补回。
+VC_CODEC_CONF=/etc/modules-load.d/trim-rk_vcodec.conf
+if [ -f "$VC_CODEC_CONF" ] && ! grep -qx 'rga3' "$VC_CODEC_CONF"; then
+    printf 'rga3\n' >> "$VC_CODEC_CONF"
+    log "restored rga3 in $VC_CODEC_CONF"
+fi
+# DTB_SRC 由 CI 组包脚本同步自本次构建的 DTB（内置 rockchip,rga2 compatible），
+# extlinux fdt 统一指向 /dtb/rockchip/rk3566-gm800.dtb，与 CI 组包路径保持一致。
+
 
 # 启动链接（仅 ABI 允许时切到目标内核）
 if [ "$ABI_OK" -eq 1 ]; then

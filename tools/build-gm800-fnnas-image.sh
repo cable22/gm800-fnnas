@@ -458,6 +458,10 @@ if [[ -d "$REPO/adaptation/board-overlay" ]]; then
     rm -rf "$RUN/p2/usr/local/lib/gm800-adapt/modules"
   fi
 
+  # 供 gm800-apply-adaptation.sh 在官方内核 postinst 后回装板级 DTB（带 rockchip,rga2 compatible）
+  mkdir -p "$RUN/p2/usr/local/lib/gm800-adapt/dtb"
+  cp -f "$DTB" "$RUN/p2/usr/local/lib/gm800-adapt/dtb/rk3566-gm800.dtb"
+
   chmod 0755 "$RUN/p2/usr/local/sbin/gm800-camera-power.sh" \
              "$RUN/p2/usr/local/sbin/gm800-bt-up.sh" \
              "$RUN/p2/usr/local/sbin/gm800-firstboot.sh" \
@@ -477,11 +481,8 @@ if [[ -d "$REPO/adaptation/board-overlay" ]]; then
     printf '127.0.0.1\tlocalhost\n127.0.1.1\tGM800 fnnas\n' > "$RUN/p2/etc/hosts"
   fi
 
-  # rga3 (BSP vendor module) conflicts with mainline rockchip-rga and fails with Bad address;
-  # drop rga3 from modules-load so systemd-modules-load.service passes cleanly.
-  if [[ -f "$RUN/p2/etc/modules-load.d/trim-rk_vcodec.conf" ]]; then
-    sed -i '/^[[:space:]]*rga3[[:space:]]*$/d' "$RUN/p2/etc/modules-load.d/trim-rk_vcodec.conf"
-  fi
+  # DTB 已将 RGA compatible 设为 rockchip,rga2，官方 rga3 模块可正常绑定并提供 RGA 加速，
+  # 保留 trim-rk_vcodec.conf 中的 rga3 开机自启（gm800-apply-adaptation.sh 亦会兜底保护）。
 
   # Fix CX3566-Z base AIC loader: official trim aic8800_fdrv works natively on GM800 SDIO
   # (provides both wlan0 and btsdio hci0); base load-aic.sh pointed to incompatible
