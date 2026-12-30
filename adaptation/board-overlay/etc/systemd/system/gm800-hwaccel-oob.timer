@@ -1,0 +1,10 @@
+[Unit]
+Description=Retry GM800 hardware acceleration out-of-box setup until ready
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=60s
+Unit=gm800-hwaccel-oob.service
+
+[Install]
+WantedBy=timers.target

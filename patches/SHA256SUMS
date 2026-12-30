@@ -4,7 +4,7 @@ c790be82547cc8f0cadf1d8c4f5f51f70d88b63a47ee4c28c2fa34ffec29ce8f  adaptation/boa
 584e19c4e2edca7a995654b04aeff2a4686468bc281a547ef7d3fcbe825593ba  adaptation/board-overlay/etc/ophub-release.gm800
 19cdf422140e7e55f6d7fd986ddf85d7e5d8759109b3408a09698890f00caa6f  adaptation/board-overlay/etc/systemd/system/gm800-bt-up.service
 3136d3e65857e7a20c1d9a29c08fec7634ec461ecba2f6ba5b716d6bbadb539c  adaptation/board-overlay/etc/systemd/system/gm800-camera-power.service
-f5cf6337529fb56832b66815b1d8b612eb5da18cad0c3aecf6e6a32cc4206f48  adaptation/board-overlay/usr/local/bin/gm800-apply-adaptation.sh
+b36dadcd6398380dc244be2ecbb7ea546c62e7dc8ee78fef5de58e5348185591  adaptation/board-overlay/usr/local/bin/gm800-apply-adaptation.sh
 923a3635f0de6b8c0d68063699ec9302d3f080264e8af285da9d0d5d9d981eb7  adaptation/board-overlay/usr/local/bin/hciconfig
 8a408b38ee7970fa69cc5daa461b1d5d616cff6218cc799fddb990d2b3edebb7  adaptation/board-overlay/usr/local/bin/hcitool
 584e19c4e2edca7a995654b04aeff2a4686468bc281a547ef7d3fcbe825593ba  adaptation/board-overlay/usr/local/lib/gm800-adapt/ophub-release.gm800

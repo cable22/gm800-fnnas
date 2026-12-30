@@ -1,0 +1,9 @@
+[Unit]
+Description=GM800 hardware acceleration out-of-box setup
+After=postgresql@15-main.service ai_manager.service mediasrv.service trim_app_center.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/gm800-adapt/gm800-hwaccel-oob.sh
+TimeoutStartSec=300

@@ -462,6 +462,21 @@ if [[ -d "$REPO/adaptation/board-overlay" ]]; then
   mkdir -p "$RUN/p2/usr/local/lib/gm800-adapt/dtb"
   cp -f "$DTB" "$RUN/p2/usr/local/lib/gm800-adapt/dtb/rk3566-gm800.dtb"
 
+  # 硬件加速即开即用：预置官方 Debian libxcb-dri2-0（mali-driver 依赖）并启用首次自配置 timer
+  mkdir -p "$RUN/p2/usr/local/lib/gm800-adapt/debs"
+  XCB_DEB="$RUN/p2/usr/local/lib/gm800-adapt/debs/libxcb-dri2-0_1.15-1_arm64.deb"
+  if curl -fsSL --connect-timeout 10 --max-time 60 \
+      "https://deb.debian.org/debian/pool/main/libx/libxcb/libxcb-dri2-0_1.15-1_arm64.deb" -o "$XCB_DEB" && \
+     echo "ec012de2f5945a5662b32ab1eb59be944e4b5b5ddae89ae28765819df62817f6  $XCB_DEB" | sha256sum -c - >/dev/null; then
+    log "Staged offline libxcb-dri2-0 deb for mali-driver"
+  else
+    rm -f "$XCB_DEB"
+    log "WARN: offline libxcb-dri2-0 deb download failed; OOB script will fall back to apt"
+  fi
+  chmod 0755 "$RUN/p2/usr/local/lib/gm800-adapt/gm800-hwaccel-oob.sh" 2>/dev/null || true
+  mkdir -p "$RUN/p2/etc/systemd/system/timers.target.wants"
+  ln -sfn ../gm800-hwaccel-oob.timer "$RUN/p2/etc/systemd/system/timers.target.wants/gm800-hwaccel-oob.timer"
+
   chmod 0755 "$RUN/p2/usr/local/sbin/gm800-camera-power.sh" \
              "$RUN/p2/usr/local/sbin/gm800-bt-up.sh" \
              "$RUN/p2/usr/local/sbin/gm800-firstboot.sh" \
