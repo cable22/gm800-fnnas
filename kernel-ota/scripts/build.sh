@@ -209,5 +209,6 @@ python3 scripts/verify_modules.py --modules-root "$OUT/rootfs" --headers "$HDR" 
     --official-modules-root "$WORK/root/lib/modules/$KREL" --official-modules-root "$WORK/root/usr/lib/modules/$KREL" --official-modules-root "$WORK/root/usr/lib/modules_trim/$KREL"
 cp "$OUT/manifest.json" "$OUT/rootfs/manifest.json"
 tar -czf "$OUT/gm800-ota-modules-$KREL.tar.gz" -C "$OUT/rootfs" usr manifest.json
-sha256sum "$OUT/gm800-ota-modules-$KREL.tar.gz" | tee "$OUT/gm800-ota-modules-$KREL.tar.gz.sha256"
+( cd "$OUT" && sha256sum "gm800-ota-modules-$KREL.tar.gz" ) > "$OUT/gm800-ota-modules-$KREL.tar.gz.sha256"
+cat "$OUT/gm800-ota-modules-$KREL.tar.gz.sha256"
 echo "Build complete: $OUT/gm800-ota-modules-$KREL.tar.gz"
