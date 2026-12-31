@@ -61,6 +61,12 @@ log "running pure official Web API initialization via $API_SCRIPT"
 export GM800_ADMIN_USER="${GM800_ADMIN_USER:-admin}"
 export GM800_HOSTNAME="${GM800_HOSTNAME:-GM800}"
 export GM800_ADMIN_PASSWORD
+# Optional: restore pre-flash original password hashes after all official APIs succeed.
+if [[ -z "${GM800_RESTORE_SHADOW_FILE:-}" && -f /etc/gm800-init/orig-shadow ]]; then
+  export GM800_RESTORE_SHADOW_FILE=/etc/gm800-init/orig-shadow
+else
+  export GM800_RESTORE_SHADOW_FILE="${GM800_RESTORE_SHADOW_FILE:-}"
+fi
 
 if ! python3 "$API_SCRIPT"; then
   log "ERROR: official Web API initialization failed; marker NOT written, will retry on next boot"

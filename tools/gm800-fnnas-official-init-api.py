@@ -400,6 +400,37 @@ def do_init() -> int:
         else:
             log(f"WARNING: docker.service state={active} (not fatal for storage init)")
 
+        # 8. Optional: restore pre-flash original password hashes in /etc/shadow AFTER all
+        # official Web API steps have succeeded. Uses pure file field replacement (never
+        # usermod/chpasswd), atomic write, and bumps mtime for trim shadow cache refresh.
+        restore_file = os.environ.get("GM800_RESTORE_SHADOW_FILE", "")
+        if restore_file and os.path.isfile(restore_file):
+            orig = {}
+            with open(restore_file, encoding="utf-8") as fh:
+                for line in fh.read().splitlines():
+                    parts = line.split(":")
+                    if len(parts) >= 2 and parts[0] in ("root", "admin") and len(parts[1]) > 10:
+                        orig[parts[0]] = parts[1]
+            with open("/etc/shadow", encoding="utf-8") as fh:
+                raw = fh.read()
+            out_lines = []
+            for line in raw.splitlines(True):
+                nl = "\n" if line.endswith("\n") else ""
+                fields = line.rstrip("\n").split(":")
+                if fields and fields[0] in orig:
+                    fields[1] = orig[fields[0]]
+                    line = ":".join(fields)
+                out_lines.append(line + ("" if nl else ""))
+            tmp_path = "/etc/.shadow.gm800-init.tmp"
+            with open(tmp_path, "w", encoding="utf-8") as fh:
+                fh.writelines(out_lines)
+            os.chmod(tmp_path, 0o640)
+            os.replace(tmp_path, "/etc/shadow")
+            now = time.time()
+            os.utime("/etc/shadow", (now + 30, now + 30))
+            os.sync()
+            log(f"restored original password hashes for users: {', '.join(sorted(orig))}")
+
         print("OFFICIAL_INIT_API_OK", flush=True)
         return 0
     except Exception as e:
