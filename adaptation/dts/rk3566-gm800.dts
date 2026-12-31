@@ -720,10 +720,8 @@
 		status = "okay";
 		compatible = "rockchip,dummy-codec";
 		#sound-dai-cells = <0>;
-		clocks = <&cru I2S1_MCLKOUT>;
+		clocks = <&cru I2S1_MCLKOUT_TX>;
 		clock-names = "mclk";
-		assigned-clocks = <&cru I2S1_MCLKOUT>, <&cru I2S1_MCLK_TX_IOE>;
-		assigned-clock-rates = <12288000>;
 		/* 🔴 2026-11-06：照抄原厂 gm800_stock.dts:4466-4467。
 		 *
 		 * 原厂：assigned-clock-parents = <&cru 0x48> <&cru 0x48>
@@ -737,8 +735,10 @@
 		 * ⚠ 2026-11-21：c1202 内核下若 codec probe 因该时钟 -EBUSY，
 		 * 需在**设备上**用 fdtput -d 删掉这些属性（最小改动），不可全量
 		 * 重编 dts —— 全量重编产出的 DTB 会让内核早期启动挂死。 */
-		assigned-clock-parents = <&cru I2S1_MCLKOUT_TX>,
-					 <&cru I2S1_MCLKOUT_TX>;
+		/* MCLK pin clock 72 parented to clk_i2s1_8ch_tx (406, 12.288 MHz). */
+		assigned-clocks = <&cru I2S1_MCLKOUT_TX>;
+		assigned-clock-parents = <&cru CLK_I2S1_8CH_TX>;
+		assigned-clock-rates = <12288000>;
 		pinctrl-names = "default";
 		pinctrl-0 = <&i2s1m0_mclk>;
 		spk-ctl-gpios = <&gpio1 RK_PA6 GPIO_ACTIVE_HIGH>;
@@ -756,7 +756,7 @@
 		 * 6.12 的 BSP 版驱动不检查，所以以前没暴露。 */
 		rockchip,no-dmaengine;
 		dais = <&pdm>, <&i2s1_8ch>;
-		capture,channel-mapping = <2 0>;
+		capture,channel-mapping = <2 2>;
 		playback,channel-mapping = <0 2>;
 		#sound-dai-cells = <0>;
 	};

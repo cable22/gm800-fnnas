@@ -9,6 +9,8 @@
 #include <linux/moduleparam.h>
 #include <linux/slab.h>
 #include <linux/of.h>
+#include <linux/mfd/syscon.h>
+#include <linux/regmap.h>
 #include <linux/of_gpio.h>
 #include <linux/gpio/consumer.h>
 #include <sound/soc.h>
@@ -96,6 +98,12 @@ struct snd_soc_dai_driver dummy_dai = {
 
 static const struct snd_soc_component_driver soc_dummy_codec;
 
+static void gm800_mclk_put(void *data)
+{
+	struct clk *clk = data;
+	clk_put(clk);
+}
+
 static int rockchip_dummy_codec_probe(struct platform_device *pdev)
 {
 	struct dummy_codec_priv *dcp;
@@ -106,13 +114,62 @@ static int rockchip_dummy_codec_probe(struct platform_device *pdev)
 
 	platform_set_drvdata(pdev, dcp);
 
-	/* optional mclk, if needs, assign mclk in dts node */
-	dcp->mclk = devm_clk_get(&pdev->dev, "mclk");
-	if (IS_ERR(dcp->mclk)) {
-		if (PTR_ERR(dcp->mclk) == -EPROBE_DEFER)
-			return -EPROBE_DEFER;
-		else if (PTR_ERR(dcp->mclk) != -ENOENT)
-			return -EINVAL;
+	/*
+	 * GM800 MCLK fix (2026-12-31):
+	 * External pin clock is I2S1_MCLKOUT_TX (ID 72), parented to
+	 * clk_i2s1_8ch_tx (ID 406, 12.288 MHz at 48 kHz * 256). In c1276 the
+	 * internal GRF muxes I2S1_MCLKOUT(419)/MCLK_TX_IOE(422) are not
+	 * registered, so DT clocks=<&cru 419> made devm_clk_get fail -ENOENT
+	 * and left MCLK pin silent. Prefer a valid DT "mclk" clock; otherwise
+	 * acquire clock 72 directly. Always route GRF muxes to mclkout_tx.
+	 */
+	{
+		struct clk *sclk_tx = NULL;
+		struct regmap *grf;
+		u32 g1 = 0, g2 = 0;
+		int ret = 0;
+
+		dcp->mclk = devm_clk_get(&pdev->dev, "mclk");
+		if (IS_ERR(dcp->mclk)) {
+			struct device_node *cru;
+			struct of_phandle_args spec = { .args_count = 1 };
+
+			if (PTR_ERR(dcp->mclk) == -EPROBE_DEFER)
+				return -EPROBE_DEFER;
+			cru = of_find_compatible_node(NULL, NULL, "rockchip,rk3568-cru");
+			if (!cru)
+				return -ENODEV;
+			spec.np = cru;
+			spec.args[0] = 72;
+			dcp->mclk = of_clk_get_from_provider(&spec);
+			spec.args[0] = 406;
+			sclk_tx = of_clk_get_from_provider(&spec);
+			of_node_put(cru);
+			if (IS_ERR(dcp->mclk)) {
+				dev_err(&pdev->dev, "gm800-mclk: fallback clk 72 failed\n");
+				return PTR_ERR(dcp->mclk);
+			}
+			if (!IS_ERR(sclk_tx)) {
+				clk_set_parent(dcp->mclk, sclk_tx);
+				clk_put(sclk_tx);
+			}
+			clk_set_rate(dcp->mclk, 12288000);
+			ret = devm_add_action_or_reset(&pdev->dev, gm800_mclk_put, dcp->mclk);
+			if (ret)
+				return ret;
+		} else {
+			clk_set_rate(dcp->mclk, 12288000);
+		}
+
+		grf = syscon_regmap_lookup_by_compatible("rockchip,rk3568-grf");
+		if (!IS_ERR(grf)) {
+			regmap_write(grf, 0x504, 0x00200020);
+			regmap_write(grf, 0x508, 0x00020002);
+			regmap_read(grf, 0x504, &g1);
+			regmap_read(grf, 0x508, &g2);
+		}
+		dev_info(&pdev->dev, "gm800-mclk: mclk rate=%lu grf_con1=%08x grf_con2=%08x\n",
+			 clk_get_rate(dcp->mclk), g1, g2);
 	}
 
 	/*
