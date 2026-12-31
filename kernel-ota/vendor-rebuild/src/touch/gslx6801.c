@@ -951,8 +951,26 @@ static void report_data(struct gsl_ts *ts, u16 x, u16 y, u8 pressure, u8 id)
 #endif
 
 #ifdef REPORT_DATA_ANDROID_4_0
-	y = 1920 - y;
-	swap(x, y);
+	/* GM800 1280x800 landscape calibration (verified from 4-corner tap capture
+	 * on 6.18 multi-dais FnNAS): algorithm outputs cinfo.x in short axis ~[0,665]
+	 * (larger toward screen top) and cinfo.y in long axis ~[875,1890] offset
+	 * domain (larger toward screen left). Map directly to landscape evdev
+	 * X=0..1279 (left->right), Y=0..799 (top->bottom). */
+	{
+		int lx, ly;
+		lx = (1890 - (int)y) * (SCREEN_MAX_X - 1) / 1015;
+		ly = (665 - (int)x) * (SCREEN_MAX_Y - 1) / 665;
+		if (lx < 0)
+			lx = 0;
+		if (lx > SCREEN_MAX_X - 1)
+			lx = SCREEN_MAX_X - 1;
+		if (ly < 0)
+			ly = 0;
+		if (ly > SCREEN_MAX_Y - 1)
+			ly = SCREEN_MAX_Y - 1;
+		x = (u16)lx;
+		y = (u16)ly;
+	}
 
 	input_mt_slot(ts->input, id);
 	input_mt_report_slot_state(ts->input, MT_TOOL_FINGER, true);

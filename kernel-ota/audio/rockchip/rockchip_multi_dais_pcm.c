@@ -77,6 +77,7 @@ struct dmaengine_mpcm_runtime_data {
 	unsigned int pos;
 	unsigned int master_chan;
 	bool start_flag;
+	bool direct_dma;
 	void *bounce_area[MAX_DAIS];
 	dma_addr_t bounce_addr[MAX_DAIS];
 	unsigned int bounce_size[MAX_DAIS];
@@ -327,6 +328,7 @@ static int dmaengine_mpcm_prepare_and_submit(struct snd_pcm_substream *substream
 	unsigned long flags = DMA_CTRL_ACK;
 	unsigned int *maps;
 	unsigned int num_periods, off_bytes = 0;
+	unsigned int buf_bytes, period_bytes, nact = 0, act_idx = 0;
 	int i, nsub = 0;
 
 	if (unlikely(!prtd || !runtime))
@@ -337,6 +339,39 @@ static int dmaengine_mpcm_prepare_and_submit(struct snd_pcm_substream *substream
 	if (!substream->runtime->no_period_wakeup)
 		flags |= DMA_PREP_INTERRUPT;
 
+	/* Single active DAI needs no software interleaving: run hardware cyclic DMA
+	 * directly on the native ALSA ring buffer to avoid bounce-slot races. */
+	buf_bytes = snd_pcm_lib_buffer_bytes(substream);
+	period_bytes = snd_pcm_lib_period_bytes(substream);
+	maps = prtd->channel_maps;
+	for (i = 0; i < prtd->num_chans; i++) {
+		if (prtd->chans[i] && maps[i]) {
+			nact++;
+			act_idx = i;
+		}
+	}
+	if (substream->stream == SNDRV_PCM_STREAM_PLAYBACK &&
+	    nact == 1 && period_bytes && buf_bytes && !(buf_bytes % period_bytes)) {
+		mpcm_bounce_free(substream);
+		prtd->pos = 0;
+		prtd->cb_period = 0;
+		prtd->direct_dma = true;
+		prtd->master_chan = act_idx;
+		for (i = 0; i < prtd->num_chans; i++)
+			atomic_set(&prtd->dai_seq[i], 0);
+
+		desc = dmaengine_prep_dma_cyclic(prtd->chans[act_idx],
+						 runtime->dma_addr, buf_bytes,
+						 period_bytes, DMA_MEM_TO_DEV, flags);
+		if (!desc)
+			return -ENOMEM;
+		desc->callback = dmaengine_mpcm_dma_complete;
+		desc->callback_param = substream;
+		prtd->cookies[act_idx] = dmaengine_submit(desc);
+		return 0;
+	}
+
+	prtd->direct_dma = false;
 	prtd->pos = 0;
 	prtd->cb_period = 0;
 	maps = prtd->channel_maps;
@@ -412,7 +447,7 @@ static void mpcm_dma_async_issue_pending(struct dmaengine_mpcm_runtime_data *prt
 	int i;
 
 	for (i = 0; i < prtd->num_chans; i++)
-		if (prtd->chans[i] && prtd->bounce_area[i])
+		if (prtd->chans[i] && (prtd->bounce_area[i] || prtd->direct_dma))
 			dma_async_issue_pending(prtd->chans[i]);
 }
 
@@ -421,7 +456,7 @@ static void mpcm_dmaengine_resume(struct dmaengine_mpcm_runtime_data *prtd)
 	int i;
 
 	for (i = 0; i < prtd->num_chans; i++)
-		if (prtd->chans[i] && prtd->bounce_area[i])
+		if (prtd->chans[i] && (prtd->bounce_area[i] || prtd->direct_dma))
 			dmaengine_resume(prtd->chans[i]);
 }
 
@@ -430,7 +465,7 @@ static void mpcm_dmaengine_pause(struct dmaengine_mpcm_runtime_data *prtd)
 	int i;
 
 	for (i = 0; i < prtd->num_chans; i++)
-		if (prtd->chans[i] && prtd->bounce_area[i])
+		if (prtd->chans[i] && (prtd->bounce_area[i] || prtd->direct_dma))
 			dmaengine_pause(prtd->chans[i]);
 }
 
@@ -439,7 +474,7 @@ static void mpcm_dmaengine_terminate_all(struct dmaengine_mpcm_runtime_data *prt
 	int i;
 
 	for (i = 0; i < prtd->num_chans; i++)
-		if (prtd->chans[i] && prtd->bounce_area[i])
+		if (prtd->chans[i] && (prtd->bounce_area[i] || prtd->direct_dma))
 			dmaengine_terminate_all(prtd->chans[i]);
 }
 
@@ -582,6 +617,14 @@ static snd_pcm_uframes_t dmaengine_mpcm_raw_pointer(struct snd_soc_component *co
 
 	master = prtd->master_chan;
 	buf_size = snd_pcm_lib_buffer_bytes(substream);
+	if (prtd->direct_dma) {
+		if (!prtd->chans[master])
+			return 0;
+		dmaengine_tx_status(prtd->chans[master], prtd->cookies[master], &state);
+		if (state.residue > 0 && state.residue <= buf_size)
+			pos = buf_size - state.residue;
+		return bytes_to_frames(substream->runtime, pos);
+	}
 	if (!prtd->chans[master] || !prtd->bounce_size[master])
 		return 0;
 	dmaengine_tx_status(prtd->chans[master], prtd->cookies[master], &state);
@@ -1050,6 +1093,14 @@ static snd_pcm_uframes_t dmaengine_mpcm_pointer(struct snd_soc_component *compon
 
 	master = prtd->master_chan;
 	buf_size = snd_pcm_lib_buffer_bytes(substream);
+	if (prtd->direct_dma) {
+		if (!prtd->chans[master])
+			return 0;
+		dmaengine_tx_status(prtd->chans[master], prtd->cookies[master], &state);
+		if (state.residue > 0 && state.residue <= buf_size)
+			pos = buf_size - state.residue;
+		return bytes_to_frames(substream->runtime, pos);
+	}
 	if (!prtd->chans[master] || !prtd->bounce_size[master])
 		return 0;
 	dmaengine_tx_status(prtd->chans[master], prtd->cookies[master], &state);
