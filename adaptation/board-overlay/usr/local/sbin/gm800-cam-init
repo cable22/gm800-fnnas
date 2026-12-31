@@ -1,0 +1,14 @@
+#!/bin/sh
+# 等待 hi846 / isp subdev 就绪（最多 20 秒），再切原生 1632x1224 与低噪曝光/增益
+i=0
+while [ $i -lt 40 ]; do
+    ok=0
+    for n in /sys/class/video4linux/v4l-subdev*/name; do
+        grep -q hi846 "$n" 2>/dev/null && ok=$((ok+1))
+        grep -q isp-subdev "$n" 2>/dev/null && ok=$((ok+1))
+    done
+    [ "$ok" -ge 2 ] && break
+    i=$((i+1))
+    sleep 0.5
+done
+exec /usr/local/sbin/gm800-cam-setfmt 1632 1224 660 140 4096

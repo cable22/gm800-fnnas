@@ -1,0 +1,10 @@
+[Unit]
+Description=GM800 camera native 1632x1224 and clean exposure/MWB defaults
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gm800-cam-init
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

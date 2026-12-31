@@ -481,6 +481,9 @@ if [[ -d "$REPO/adaptation/board-overlay" ]]; then
              "$RUN/p2/usr/local/sbin/gm800-bt-up.sh" \
              "$RUN/p2/usr/local/sbin/gm800-firstboot.sh" \
              "$RUN/p2/usr/local/sbin/gm800-install-offline-packages" \
+             "$RUN/p2/usr/local/sbin/gm800-audio-init" \
+             "$RUN/p2/usr/local/sbin/gm800-cam-init" \
+             "$RUN/p2/usr/local/sbin/gm800-cam-setfmt" \
              "$RUN/p2/usr/local/bin/gm800-hwcheck.sh" \
              "$RUN/p2/usr/local/bin/gm800-powerkey.py" \
              "$RUN/p2/usr/local/bin/gm800-screen-idle" \
@@ -573,7 +576,8 @@ AICSVC_EOF
   mkdir -p "$WANTSDIR"
   for unit in gm800-firstboot.service gm800-camera-power.service gm800-bt-up.service \
               gm800-screen-on.service gm800-screen-idle.service gm800-powerkey.service \
-              gm800-dmc.service gm800-offline-packages.service aic-late-load.service; do
+              gm800-dmc.service gm800-offline-packages.service aic-late-load.service \
+              gm800-audio-init.service gm800-cam-quality.service; do
     if [[ -f "$RUN/p2/etc/systemd/system/$unit" ]]; then
       ln -sfn "../$unit" "$WANTSDIR/$unit"
     fi
