@@ -1,0 +1,11 @@
+[Unit]
+Description=GM800 ALSA volume controls registration and defaults
+After=sound.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/gm800-audio-init
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

@@ -35,6 +35,8 @@ struct rk_pdm_dev {
 	struct snd_dmaengine_dai_dma_data capture_dma_data;
 	struct reset_control *reset;
 	enum rk_pdm_version version;
+	unsigned int start_delay_ms;
+	unsigned int filter_delay_ms;
 };
 
 struct rk_pdm_clkref {
@@ -179,10 +181,20 @@ static inline struct rk_pdm_dev *to_info(struct snd_soc_dai *dai)
 static void rockchip_pdm_rxctrl(struct rk_pdm_dev *pdm, int on)
 {
 	if (on) {
+		unsigned long flags;
+
+		/*
+		 * Align with Rockchip BSP: RX_START is already enabled in
+		 * prepare() after filter settling delay. Clear FIFO write
+		 * pointer/address here to avoid read/write disorder before
+		 * DMA starts consuming.
+		 */
+		local_irq_save(flags);
+		regmap_update_bits(pdm->regmap, PDM_SYSCONFIG,
+				   PDM_RX_CLR_MASK, PDM_RX_CLR_WR);
 		regmap_update_bits(pdm->regmap, PDM_DMA_CTRL,
 				   PDM_DMA_RD_MSK, PDM_DMA_RD_EN);
-		regmap_update_bits(pdm->regmap, PDM_SYSCONFIG,
-				   PDM_RX_MASK, PDM_RX_START);
+		local_irq_restore(flags);
 	} else {
 		regmap_update_bits(pdm->regmap, PDM_DMA_CTRL,
 				   PDM_DMA_RD_MSK, PDM_DMA_RD_DIS);
@@ -190,6 +202,45 @@ static void rockchip_pdm_rxctrl(struct rk_pdm_dev *pdm, int on)
 				   PDM_RX_MASK | PDM_RX_CLR_MASK,
 				   PDM_RX_STOP | PDM_RX_CLR_WR);
 	}
+}
+
+static int rockchip_pdm_startup(struct snd_pcm_substream *substream,
+				struct snd_soc_dai *dai)
+{
+	struct rk_pdm_dev *pdm = to_info(dai);
+
+	if (substream->stream != SNDRV_PCM_STREAM_CAPTURE)
+		return 0;
+
+	regmap_update_bits(pdm->regmap, PDM_CLK_CTRL, PDM_CLK_MSK, PDM_CLK_EN);
+	usleep_range((pdm->start_delay_ms + 1) * 1000,
+		     (pdm->start_delay_ms + 2) * 1000);
+	return 0;
+}
+
+static void rockchip_pdm_shutdown(struct snd_pcm_substream *substream,
+				  struct snd_soc_dai *dai)
+{
+	struct rk_pdm_dev *pdm = to_info(dai);
+
+	if (substream->stream != SNDRV_PCM_STREAM_CAPTURE)
+		return;
+
+	regmap_update_bits(pdm->regmap, PDM_CLK_CTRL, PDM_CLK_MSK, PDM_CLK_DIS);
+}
+
+static int rockchip_pdm_prepare(struct snd_pcm_substream *substream,
+				struct snd_soc_dai *dai)
+{
+	struct rk_pdm_dev *pdm = to_info(dai);
+
+	if (substream->stream != SNDRV_PCM_STREAM_CAPTURE)
+		return 0;
+
+	regmap_update_bits(pdm->regmap, PDM_SYSCONFIG, PDM_RX_MASK, PDM_RX_START);
+	usleep_range(pdm->filter_delay_ms * 1000,
+		     (pdm->filter_delay_ms + 1) * 1000);
+	return 0;
 }
 
 static int rockchip_pdm_hw_params(struct snd_pcm_substream *substream,
@@ -379,8 +430,11 @@ static int rockchip_pdm_dai_probe(struct snd_soc_dai *dai)
 
 static const struct snd_soc_dai_ops rockchip_pdm_dai_ops = {
 	.probe = rockchip_pdm_dai_probe,
+	.startup = rockchip_pdm_startup,
+	.shutdown = rockchip_pdm_shutdown,
 	.set_fmt = rockchip_pdm_set_fmt,
 	.trigger = rockchip_pdm_trigger,
+	.prepare = rockchip_pdm_prepare,
 	.hw_params = rockchip_pdm_hw_params,
 };
 
@@ -581,6 +635,8 @@ static int rockchip_pdm_probe(struct platform_device *pdev)
 		return -ENOMEM;
 
 	pdm->version = (unsigned long)device_get_match_data(&pdev->dev);
+	pdm->start_delay_ms = 20;
+	pdm->filter_delay_ms = 20;
 	if (pdm->version == RK_PDM_RK3308) {
 		pdm->reset = devm_reset_control_get(&pdev->dev, "pdm-m");
 		if (IS_ERR(pdm->reset))

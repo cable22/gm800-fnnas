@@ -1,0 +1,17 @@
+#!/bin/sh
+# GM800 audio init: register ALSA softvol controls via silent open and set sane defaults.
+# NOTE: never touch fbcon / rotation / display sysfs here.
+for i in $(seq 1 20); do
+    [ -e /dev/snd/pcmC0D0c ] && break
+    sleep 1
+done
+[ -e /dev/snd/pcmC0D0c ] || exit 0
+
+# Register Master via silent 0.5s playback on /dev/zero (produces NO sound)
+aplay -q -D default -t raw -f S16_LE -r 48000 -c 2 -d 1 /dev/zero >/dev/null 2>&1 || true
+# Register Capture via 1s capture discarded to null
+arecord -q -D default -t raw -f S16_LE -r 48000 -c 1 -d 1 >/dev/null 2>&1 || true
+
+amixer -q -c0 sset Master 65% unmute >/dev/null 2>&1 || true
+amixer -q -c0 sset Capture 75% >/dev/null 2>&1 || true
+exit 0
