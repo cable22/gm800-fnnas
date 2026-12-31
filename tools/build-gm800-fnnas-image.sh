@@ -441,8 +441,14 @@ if [[ "$SKIP_FN_OS_OTA" == "0" ]]; then
     --root "$RUN/p2" \
     --kernel-release "$KERNEL_RELEASE" \
     --work "$RUN/ota-work"
+
+  log "Install official liveupdate offered delta packages (headers/firmware/extra configs)"
+  bash "$REPO/tools/apply-liveupdate-pkgs.sh" \
+    --root "$RUN/p2" \
+    --kernel-release "$KERNEL_RELEASE" \
+    --work "$RUN/lu-pkgs-work"
 else
-  log "Skipping FnNAS OTA firmware upgrade (--skip-fn-os-ota)"
+  log "Skipping FnNAS OTA firmware upgrade and liveupdate delta (--skip-fn-os-ota)"
 fi
 
 if [[ -d "$REPO/adaptation/board-overlay" ]]; then
